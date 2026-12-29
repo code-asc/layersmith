@@ -39,6 +39,9 @@ export HF_TOKEN="hf_..."          # macOS and Linux
 $env:HF_TOKEN = "hf_..."          # Windows PowerShell
 ```
 
+Forgot to set it? On localhost, click **Settings** and paste the token there. It is **only valid for this session**:
+it stays in memory, is used when you add a model, and is gone when layersmith stops. You can set other variables there too.
+
 Running `hf auth login` once works too. Open models, such as `distilgpt2` and `Qwen/Qwen3-0.6B`, need no
 token. Keep the token out of your code and notebooks. layersmith does not put it in the files it saves.
 
@@ -186,7 +189,8 @@ layersmith --help
 - Click a square to look at another block. Orange squares are blocks built differently.
 - Put the models in the order you want: drag a model's name, or use the arrows next to it.
   In the other views, drag the names at the top.
-- On localhost: add another model by name, or save the page as one file.
+- On localhost: search Hugging Face and add another model, with its size shown before you download it. Enter a token for gated models under **Settings**, or save the page as one file.
+  What you type in the search box is sent to Hugging Face.
 
 ### Light and dark
 

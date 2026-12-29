@@ -351,3 +351,106 @@ def test_bar_that_redraws_every_time_leaves_the_model_alone(monkeypatch):
     # update() then returns True, which a hook must not pass on as the block's output
     monkeypatch.setattr(module, "tqdm", partial(module.tqdm, mininterval=0, miniters=0))
     assert inspect_model(m, progress=True) == plain
+
+
+# ---- variables typed into the page
+def test_settings_are_used_only_while_a_model_loads(site, monkeypatch):
+    import os
+    from huggingface_hub import get_token
+    server, url = site
+    key = {"X-Layersmith": server.token}
+    monkeypatch.setenv("HF_TOKEN", "hf_from_the_environment")
+    monkeypatch.delenv("MY_SETTING", raising=False)
+    seen, load = [], server.load
+
+    def spy(name):
+        seen.append((get_token(), os.environ.get("MY_SETTING")))
+        return load(name)
+    server.load = spy
+    assert call(url + "/settings", {"name": "HF_TOKEN", "value": "x"})[0] == 403                    # no key
+    for name, value in (("HF_TOKEN", " hf_typed_in_the_page "), ("MY_SETTING", "yes")):
+        status, answer = call(url + "/settings", {"name": name, "value": value}, **key)
+        assert status == 200 and value.strip() not in answer
+    assert json.loads(answer) == {"names": ["HF_TOKEN", "MY_SETTING"], "token": True}
+    assert os.environ["HF_TOKEN"] == "hf_from_the_environment"
+    assert call(url + "/add", {"name": "small"}, **key)[0] == 200
+    assert seen == [("hf_typed_in_the_page", "yes")]
+    assert os.environ["HF_TOKEN"] == "hf_from_the_environment" and "MY_SETTING" not in os.environ
+    for page in ("", "/download"):
+        assert "hf_typed_in_the_page" not in call(url + page)[1]
+    assert json.loads(call(url + "/settings", {"name": "HF_TOKEN", "value": None}, **key)[1])["names"] == ["MY_SETTING"]
+    assert call(url + "/add", {"name": "small"}, **key)[0] == 200
+    assert seen[1] == ("hf_from_the_environment", "yes")
+
+
+def test_errors_never_show_a_typed_value(site, monkeypatch):
+    import os
+    server, url = site
+    key = {"X-Layersmith": server.token}
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    secret = "hf_" + "s3cret" * 6
+
+    def fail(name):
+        raise OSError("x" * 390 + f" bad {os.environ['HF_TOKEN']}, set HF_TOKEN")
+    server.load = fail
+    call(url + "/settings", {"name": "HF_TOKEN", "value": secret}, **key)
+    status, answer = call(url + "/add", {"name": "small"}, **key)
+    assert status == 422 and "hf_" not in answer and "s3cret" not in answer
+    assert "HF_TOKEN" not in os.environ
+
+
+def test_settings_refuse_nonsense(site):
+    server, url = site
+    key = {"X-Layersmith": server.token}
+    for bad in ({"name": "A=B", "value": "x"}, {"name": "", "value": "x"}, {"name": "A", "value": " "}, {"name": "A", "value": "x\ny"},
+                {"name": 3, "value": "x"}, {"name": "A", "value": 3}, [1]):
+        assert call(url + "/settings", bad, **key)[0] == 400
+    assert server.given == {}
+
+
+def test_settings_are_gone_after_stop(site):
+    from layersmith.view import server as _server
+    server, url = site
+    call(url + "/settings", {"name": "MY_SETTING", "value": "yes"}, **{"X-Layersmith": server.token})
+    layersmith.stop()
+    again, _ = _server.serve(server.data, server.start, server.render, server.load)
+    assert again.given == {}
+
+
+# ---- searching Hugging Face
+def hub_model(name, tags=(), gated=False, **kinds):
+    from types import SimpleNamespace as N
+    return N(id=name, downloads=5, gated=gated, tags=list(tags), safetensors=N(parameters=kinds, total=sum(kinds.values())) if kinds else None)
+
+
+def test_search(site, monkeypatch):
+    import huggingface_hub
+    from layersmith.view import server as _server
+    server, url = site
+    key, asked = {"X-Layersmith": server.token}, []
+
+    def models(self, **how):
+        asked.append(how)
+        return iter([hub_model("a/small", BF16=1000), hub_model("a/packed", ["gguf"]), hub_model("a/huge", gated="manual", F32=10**6),
+                     hub_model("a/unknown")] + [hub_model(f"b/{i}") for i in range(20)])
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_models", models)
+    monkeypatch.setattr(_server, "_memory", lambda: 10**6)
+    assert call(url + "/search", {"text": "a"})[0] == 403
+    call(url + "/settings", {"name": "HF_TOKEN", "value": "hf_mine"}, **key)
+    status, answer = call(url + "/search", {"text": " a "}, **key)
+    found = json.loads(answer)["found"]
+    assert status == 200 and asked[0]["search"] == "a" and asked[0]["token"] == "hf_mine" and "hf_mine" not in answer
+    assert [m["name"] for m in found[:3]] == ["a/small", "a/huge", "a/unknown"] and len(found) == 8
+    assert (found[0]["size"], found[0]["large"], found[0]["gated"]) == (2000, False, False)
+    assert (found[1]["size"], found[1]["large"], found[1]["gated"]) == (4 * 10**6, True, True)
+    assert found[2]["size"] is None and not found[2]["large"]
+
+
+def test_search_without_internet(site, monkeypatch):
+    import huggingface_hub
+
+    def fail(self, **how):
+        raise ConnectionError("no network")
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_models", fail)
+    status, answer = call(site[1] + "/search", {"text": "qwen"}, **{"X-Layersmith": site[0].token})
+    assert status == 502 and "type a full name" in answer

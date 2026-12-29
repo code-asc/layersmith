@@ -1,12 +1,65 @@
 """A small web server on this computer only (127.0.0.1)."""
 import json
+import os
 import re
 import secrets
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_PORT = 8765
 _running = {}
+
+
+@contextmanager
+def _with(values):
+    """Set environment variables for a moment, then put everything back as it was."""
+    before = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+_BYTES = {"F64": 8, "I64": 8, "F32": 4, "I32": 4, "F16": 2, "BF16": 2, "I16": 2}
+_OTHER = {"gguf", "mlx", "bitsandbytes", "4-bit", "8-bit", "awq", "gptq", "custom_code"}      # formats this cannot load
+
+
+def _memory():
+    """Memory of this computer in bytes, or None."""
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def _search(text, token=None):
+    """Text models on Hugging Face that match, the most downloaded first."""
+    from huggingface_hub import HfApi
+    found, room = [], _memory()
+    for m in HfApi().list_models(search=text, filter="transformers", pipeline_tag="text-generation", sort="downloads", limit=30,
+                                 expand=["downloads", "gated", "safetensors", "tags"], token=token):
+        if _OTHER & set(m.tags or []):
+            continue
+        kinds = dict(m.safetensors.parameters) if m.safetensors else {}
+        size = sum(n * _BYTES.get(kind, 1) for kind, n in kinds.items())
+        found.append({"name": m.id, "downloads": m.downloads or 0, "gated": bool(m.gated),
+                      "weights": m.safetensors.total if m.safetensors else None, "size": size or None,
+                      "large": bool(room and size > room)})
+        if len(found) == 8:
+            break
+    return found
+
+
+def _hide(text, values):
+    for v in sorted(filter(None, values), key=len, reverse=True):
+        text = text.replace(v, "•••")
+    return text
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -46,6 +99,10 @@ class _Handler(BaseHTTPRequestHandler):
         reply = lambda d, status=200: self._send(json.dumps(d, ensure_ascii=False), "application/json", status)
         if not self._local() or not secrets.compare_digest(self.headers.get("X-Layersmith", ""), s.token):
             return reply({"error": "This page is out of date. Reload it and try again."}, 403)
+        if self.path == "/settings":
+            return self._settings(raw, reply)
+        if self.path == "/search":
+            return self._find(raw, reply)
         if self.path != "/add":
             return reply({"error": "Not found"}, 404)
         try:
@@ -54,13 +111,47 @@ class _Handler(BaseHTTPRequestHandler):
             return reply({"error": "Type a model name first."}, 400)
         if not re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)?", name):
             return reply({"error": "Use a Hugging Face name, like Qwen/Qwen3-0.6B."}, 400)
+        given = {}
         try:
             with s.lock:
-                item = s.load(name)
+                given = dict(s.given)
+                with _with(given):
+                    item = s.load(name)
                 s.data.append(item)
         except Exception as e:
-            return reply({"error": f"Could not add {name}. {type(e).__name__}: {str(e).strip()[:400]}"}, 422)
+            why = _hide(str(e), given.values()).strip()[:400]       # hide first, so a cut cannot leave half a token
+            return reply({"error": f"Could not add {name}. {type(e).__name__}: {why}", "token": "HF_TOKEN" in why}, 422)
         reply(item)
+
+    def _find(self, raw, reply):
+        try:
+            text = str(json.loads(raw)["text"]).strip()[:100]
+        except (ValueError, KeyError, TypeError):
+            return reply({"error": "Type a model name first."}, 400)
+        token = self.server.given.get("HF_TOKEN")
+        try:
+            reply({"found": _search(text, token) if text else []})
+        except Exception:           # offline, or Hugging Face did not answer
+            reply({"error": "Could not reach Hugging Face to search. You can still type a full name, like Qwen/Qwen3-0.6B."}, 502)
+
+    def _settings(self, raw, reply):
+        """Keep, change or forget a variable. The answer only ever has names, never values."""
+        s = self.server
+        try:
+            ask = json.loads(raw)
+            name, value = ask.get("name"), ask.get("value")
+        except (ValueError, AttributeError):
+            return reply({"error": "That could not be read. Try again."}, 400)
+        if name is not None:
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", name):
+                return reply({"error": "A name can only have letters, digits and _, like HF_TOKEN."}, 400)
+            if value is None:
+                s.given.pop(name, None)
+            elif not isinstance(value, str) or not value.strip() or not value.strip().isprintable():
+                return reply({"error": f"Type a value for {name}, on one line."}, 400)
+            else:
+                s.given[name] = value.strip()
+        reply({"names": sorted(s.given), "token": bool(os.environ.get("HF_TOKEN"))})
 
 
 def serve(data, start, render, load, port=None):
@@ -79,6 +170,7 @@ def serve(data, start, render, load, port=None):
                 raise OSError(f"Port {port} is already in use. Pick another one, or leave port out and a free one is chosen.") from e
     server.daemon_threads = True
     server.data, server.start, server.render, server.load = data, start, render, load
+    server.given = {}       # variables typed into the page: only in memory, gone when the server stops
     server.token, server.lock, server.key = secrets.token_urlsafe(24), threading.Lock(), DEFAULT_PORT if port is None else port
     _running[server.key] = server
     threading.Thread(target=server.serve_forever, daemon=True).start()

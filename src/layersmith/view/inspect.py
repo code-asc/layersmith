@@ -7,6 +7,7 @@ import re
 import torch
 import torch.nn as nn
 from torch.overrides import TorchFunctionMode
+from tqdm.auto import tqdm
 
 # ---------------------------------------------------------------- small helpers
 def _n(x):
@@ -618,7 +619,7 @@ def _role(name, m):
     return "mlp" if _io(m) or _is_act(m) else None
 
 
-def _trace(model, blocks_name, blocks, cfg):
+def _trace(model, blocks_name, blocks, cfg, tick):
     outside, inside = [], [[] for _ in blocks]
     ends, parts, handles = {}, {}, []
     watch = _Watch()
@@ -632,6 +633,9 @@ def _trace(model, blocks_name, blocks, cfg):
         if not list(m.children()) or _is_norm(m):
             hook(m, lambda m, a, k, o, name=name: outside.append((name, m, _tensor(o).shape if _tensor(o) is not None else ())))
     pre(blocks[0], lambda m, a, k: outside.append(("__blocks__", None, ())))
+
+    def count(*_):
+        tick(1)             # returns nothing: a value here would replace the block's output
 
     def finish(i, name, role, path, m, out):
         watch.on = False
@@ -654,6 +658,7 @@ def _trace(model, blocks_name, blocks, cfg):
     for i, block in enumerate(blocks):
         hook(block, lambda m, a, k, o, i=i: ends.__setitem__(
             i, (_copy(first(a, k)), _copy(o), _tensor(first(a, k)))))
+        hook(block, count)
         for name, m in _parts(block):
             role, path = _role(name, m), f"{blocks_name}.{i}.{name}"
             hook(m, lambda m, a, k, o, i=i, name=name: inside[i].append(
@@ -783,10 +788,12 @@ def _span(idx):
     return ", ".join(text[:4]) + (", …" if len(text) > 4 else "")
 
 
-def _scan(params):
+def _scan(params, tick=lambda share: None):
     """(weights looked at, how many are zero, how many are NaN or infinite). Packed 4 or 8-bit weights are skipped."""
     seen = zeros = broken = 0
+    params = list(params)
     for p in params:
+        tick(1 / len(params))
         if p.is_floating_point():
             seen += p.numel()
             zeros += int((p == 0).sum())
@@ -794,7 +801,7 @@ def _scan(params):
     return seen, zeros, broken
 
 
-def _weigh(blocks, ends, cfg):
+def _weigh(blocks, ends, cfg, tick):
     """Numbers for every block: its weights, how many are zero, their usual size, and how far it moves a token."""
     n, top, _ = _experts(cfg)
     real = lambda x: x if x is not None and math.isfinite(x) else None
@@ -826,6 +833,7 @@ def _weigh(blocks, ends, cfg):
         fits = x is not None and y is not None and x.shape == y.shape
         got["move"] = real(((y - x).norm(dim=-1) / x.norm(dim=-1)).median().item()) if fits else None
         out.append(got)
+        tick(1)
     return out
 
 
@@ -841,8 +849,11 @@ def _download(name):
         raise
 
 
-def inspect_model(model, name=None):
-    """Read one model, loaded or by its Hugging Face name, into a plain dict that the page can draw."""
+def inspect_model(model, name=None, progress=False):
+    """Read one model, loaded or by its Hugging Face name, into a plain dict that the page can draw.
+
+    progress=True shows a bar while the model runs and its weights are checked.
+    """
     if isinstance(model, str):
         name = name or model.rstrip("/").split("/")[-1]
         model = _download(model)
@@ -853,7 +864,18 @@ def inspect_model(model, name=None):
     cfg = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
     name = str(name or "").strip() or str(getattr(model.config, "_name_or_path", "") or type(model).__name__).rstrip("/").split("/")[-1]
     blocks_name, blocks = _find_blocks(model)
-    outside, inside, ends, parts, error = _trace(model, blocks_name, blocks, cfg)
+    n = len(blocks)
+    with tqdm(total=3 * n, desc=name, disable=not progress,
+              bar_format="{desc}: {percentage:3.0f}%|{bar}| {elapsed}{postfix}") as bar:
+        bar.set_postfix_str("running on 4 tokens")
+        traced = _trace(model, blocks_name, blocks, cfg, bar.update)
+        if traced[-1] is None:
+            bar.set_postfix_str("checking the weights")
+            stats = _weigh(blocks, traced[2], cfg, bar.update)
+            seen, zeros, broken = _scan(model.parameters(), lambda share: bar.update(share * n))
+            bar.update(bar.total - bar.n)       # the shares may add up to a hair less
+            bar.set_postfix_str("done")
+    outside, inside, ends, parts, error = traced
     if error is not None:
         raise RuntimeError(f"{name} could not run on 4 test tokens, so there is no real order to draw. "
                            f"The model's own error: {type(error).__name__}: {error}") from error
@@ -959,8 +981,6 @@ def inspect_model(model, name=None):
     cached = sum(1 for k in keeps if k)
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
-    stats = _weigh(blocks, ends, cfg)
-    seen, zeros, broken = _scan(model.parameters())
     active = [b.pop("active") for b in stats]
     used = head_work = None
     if all(a is not None for a in active):

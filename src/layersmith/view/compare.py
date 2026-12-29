@@ -3,6 +3,7 @@ import json
 import sys
 import threading
 import webbrowser
+from functools import partial
 from pathlib import Path
 
 import torch.nn as nn
@@ -22,8 +23,8 @@ def _render(data, start, token=None):
     return _PAGE.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 
-def _load(name, label=None):
-    return inspect_model(name, label)
+def _load(name, label=None, progress=False):
+    return inspect_model(name, label, progress)
 
 
 def _in_notebook():
@@ -35,7 +36,7 @@ def _in_notebook():
 
 
 def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, theme="auto",
-            save=None, height=900):
+            save=None, height=900, progress=False):
     """Draw the architecture of one or more Hugging Face models side by side.
 
     models     loaded models or Hugging Face names, as a list or as {"your name": model}
@@ -49,6 +50,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     save       also write a file: .png, .svg or .pdf for a picture, .html for the page,
                .json, .csv or .md for the numbers
     height     height of the notebook view in pixels
+    progress   show a progress bar for each model
 
     With neither picture nor localhost you get the interactive view under the notebook cell.
     """
@@ -68,7 +70,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     pairs = list(models.items()) if isinstance(models, dict) else [(None, m) for m in models]
     if not pairs:
         raise ValueError("Give at least one model.")
-    data = [_load(m, name) if isinstance(m, str) else inspect_model(m, name) for name, m in pairs]
+    data = [inspect_model(m, name, progress) for name, m in pairs]
     start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "theme": theme}
 
     notebook = _in_notebook()
@@ -99,7 +101,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
                  f'style="width:100%;height:{int(height)}px;border:0"></iframe>')
         display({"text/html": frame, "text/plain": "layersmith view"}, raw=True)
         return
-    _, address = serve(data, start, _render, _load, port)
+    _, address = serve(data, start, _render, partial(_load, progress=progress), port)
     print(f"Open {address}")
     webbrowser.open(address)
     if not notebook and not hasattr(sys, "ps1"):      # a script would end and take the server with it

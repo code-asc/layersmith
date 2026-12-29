@@ -324,3 +324,30 @@ def test_open_page_survives_a_reinstall(site, monkeypatch):
     monkeypatch.setattr(Path, "read_text", gone)
     status, page = call(site[1])
     assert status == 200 and 'id="brand"' in page
+
+
+def test_progress_bar_is_off_unless_asked(tmp_path, capfd):
+    compare({"First": llama(), "Second": llama()}, save=tmp_path / "x.md")
+    assert "%|" not in capfd.readouterr().err
+    compare({"First": llama(), "Second": llama()}, save=tmp_path / "x.md", progress=True)
+    err = capfd.readouterr().err
+    assert "First: 100%|" in err and "Second: 100%|" in err and "done" in err
+
+
+def test_progress_does_not_change_the_result():
+    m = llama()
+    assert inspect_model(m) == inspect_model(m, progress=True)
+    with pytest.raises(RuntimeError, match="could not run"):
+        m.model.layers[1].mlp.down_proj = torch.nn.Linear(5, 5)
+        inspect_model(m, progress=True)
+
+
+def test_bar_that_redraws_every_time_leaves_the_model_alone(monkeypatch):
+    from functools import partial
+    from importlib import import_module
+    module = import_module("layersmith.view.inspect")
+    m = llama()
+    plain = inspect_model(m)
+    # update() then returns True, which a hook must not pass on as the block's output
+    monkeypatch.setattr(module, "tqdm", partial(module.tqdm, mininterval=0, miniters=0))
+    assert inspect_model(m, progress=True) == plain

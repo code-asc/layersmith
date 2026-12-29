@@ -15,12 +15,14 @@ def main():
     p.add_argument("--sizes", action="store_true", help="show the size of the result after each step")
     p.add_argument("--theme", choices=["auto", "light", "dark"], default="auto")
     p.add_argument("--save", help="write a .png, .svg, .pdf, .html, .json, .csv or .md file instead of opening the browser")
+    p.add_argument("--progress", action="store_true", help="show a progress bar for each model")
     p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args()
     if a.save and a.port is not None:
         p.error("--port does nothing together with --save")
     try:
-        compare(a.models, localhost=not a.save, port=a.port, part=a.part, block=a.block, sizes=a.sizes, theme=a.theme, save=a.save)
+        compare(a.models, localhost=not a.save, port=a.port, part=a.part, block=a.block, sizes=a.sizes, theme=a.theme, save=a.save,
+                progress=a.progress)
     except (OSError, ValueError, RuntimeError) as e:
         sys.exit(f"layersmith: {e}")
 

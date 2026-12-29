@@ -67,7 +67,7 @@ def serve(data, start, render, load, port=None):
     """Start the server, or give the one on this port new models. Returns (server, address)."""
     old = _running.get(DEFAULT_PORT if port is None else port)
     if old:
-        old.data, old.start = data, start
+        old.data, old.start, old.load = data, start, load
         return old, f"http://127.0.0.1:{old.server_port}"
     server = None
     for p in [port] if port is not None else [*range(DEFAULT_PORT, DEFAULT_PORT + 20), 0]:

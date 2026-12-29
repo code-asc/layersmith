@@ -151,12 +151,28 @@ compare([gpt, qwen], picture=True, part="attention", theme="dark", save="attenti
 
 ![The attention of four models in dark colours](docs/attention-dark.png)
 
+### See the progress
+
+Large models can take a while to run and check. This shows a bar for each one:
+
+```python
+compare([gpt, qwen], progress=True)
+```
+
+```
+distilgpt2: 100%|██████████| 00:00, done
+Qwen3-0.6B:  61%|██████    | 00:01, checking the weights
+```
+
+`inspect_model(qwen, progress=True)` works too. Downloads have their own bar from Hugging Face.
+
 ### From a terminal
 
 ```bash
 layersmith distilgpt2 Qwen/Qwen3-0.6B
 layersmith distilgpt2 Qwen/Qwen3-0.6B --part mlp --save mlp.png
 layersmith distilgpt2 Qwen/Qwen3-0.6B --save stats.md
+layersmith distilgpt2 Qwen/Qwen3-0.6B --progress
 layersmith --help
 ```
 
@@ -213,6 +229,7 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 | `save="mlp.png"` | Also save a file: `.png`, `.svg`, `.pdf`, `.html`, `.json`, `.csv` or `.md` |
 | `port=9000` | Use your own port with `localhost=True` |
 | `height=900` | Height of the notebook view in pixels |
+| `progress=True` | Show a progress bar for each model. Off by default |
 
 ## Good to know
 

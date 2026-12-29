@@ -1,8 +1,5 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-    <img src="docs/logo.svg" alt="layersmith" height="90">
-  </picture>
+  <img src="docs/logo.svg" alt="layersmith" height="100">
 </h1>
 
 Look at how Hugging Face language models are built, side by side.

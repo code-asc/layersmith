@@ -954,7 +954,10 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     pos = [x.get("pos") for x in info]
     place = ", ".join(k if pos.count(k) == len(pos) else f"{k} in {pos.count(k)} of {len(pos)} blocks"
                       for k in sorted({p for p in pos if p})) or ("learned table" if table else "–")
-    types, window = getattr(cfg, "layer_types", None) or [], _cfg(cfg, "sliding_window")
+    types, window = list(getattr(cfg, "layer_types", None) or []), _cfg(cfg, "sliding_window", "attention_window_size")
+    for i, b in enumerate(blocks[:len(types)]):         # transformers 4 lets each block remember its own kind
+        own = getattr(b, "attention_type", None)
+        types[i] = own if isinstance(own, str) else types[i]
     # without a list per block, a window in the settings counts for every block
     slides = [bool(window) and bool(x.get("heads")) and ("sliding" in types[i] if i < len(types) else not types)
               for i, x in enumerate(info)]

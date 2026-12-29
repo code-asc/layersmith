@@ -1,8 +1,10 @@
 """Downloads and opens a model, and says how far it is."""
+import inspect
 import re
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 _WEIGHTS = [r"model\.safetensors", r"model-\d+-of-\d+\.safetensors", r"pytorch_model\.bin", r"pytorch_model-\d+-of-\d+\.bin"]
 
@@ -20,24 +22,35 @@ def _need(name):
         pass
 
 
+def _plan(name):
+    """The files of a model and which are not here yet, for huggingface_hub 0.x."""
+    from huggingface_hub import HfApi, try_to_load_from_cache
+    return [SimpleNamespace(filename=f.rfilename, file_size=f.size, will_download=not isinstance(try_to_load_from_cache(name, f.rfilename), str))
+            for f in HfApi().model_info(name, files_metadata=True).siblings]
+
+
 def _fetch(name, tell):
     """Download the weight files, telling the bytes so far. What it cannot plan is left to transformers."""
     if Path(name).is_dir():
         return
     from huggingface_hub import snapshot_download
     from huggingface_hub.utils import tqdm
+    counts = "dry_run" in inspect.signature(snapshot_download).parameters       # huggingface_hub 0.x does not count bytes for us
     try:
-        plan = {f.filename: f for f in snapshot_download(name, dry_run=True, allow_patterns=["*.safetensors", "*.bin"])}
+        plan = snapshot_download(name, dry_run=True, allow_patterns=["*.safetensors", "*.bin"]) if counts else _plan(name)
     except Exception:           # offline, no access, or an older huggingface_hub: transformers gives the clear error
         return
-    files = next((found for kind in _WEIGHTS if (found := [f for f in plan.values() if re.fullmatch(kind, f.filename)])), [])
+    files = next((found for kind in _WEIGHTS if (found := [f for f in plan if re.fullmatch(kind, f.filename)])), [])
     files = [f for f in files if f.will_download]
     total = sum(f.file_size or 0 for f in files)
     if not total:
         return
     _need(name)
     lock, bars = threading.Lock(), []
-    tell("download", 0, total)
+    tell("download", 0 if counts else None, total)
+    if not counts:
+        snapshot_download(name, allow_patterns=[f.filename for f in files])
+        return
 
     class Bar(tqdm):
         def __init__(self, *args, **kwargs):

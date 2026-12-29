@@ -203,6 +203,7 @@ its download size, and says if it needs a token or is too big for the memory of 
 ![Searching Hugging Face from the page](docs/search.png)
 
 While a model loads, a small window shows the step it is at, the percentage, how much is downloaded, the speed and the time left.
+(With `transformers` 4, a download only shows its total size.)
 You can keep using the page, hide the window, or reload the page: loading goes on. Models are added one at a time.
 If a model needs a library that you do not have, such as `timm` for Gemma 3n, it says so before the download starts.
 

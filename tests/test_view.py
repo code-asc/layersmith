@@ -288,6 +288,8 @@ NEO = dict(vocab_size=500, hidden_size=64, num_layers=2, num_heads=4, attention_
     lambda: tf.DeepseekV3Config(**BASE, **DEEPSEEK), lambda: tf.DeepseekV2Config(**BASE, **DEEPSEEK), lambda: tf.GPTNeoConfig(**NEO)])
 def test_kv_cache_is_the_size_transformers_keeps(config):
     m = build(config()).eval()
+    if tf.__version__.startswith("4.") and "Deepseek" in type(m).__name__:
+        pytest.skip("transformers 4 stores full K and V for MLA, as the README says")
     with torch.no_grad():
         kept = m(input_ids=torch.tensor([[1, 2, 3, 4]]), use_cache=True).past_key_values
     real = sum(l.keys.numel() + l.values.numel() for l in kept.layers)
@@ -309,14 +311,15 @@ def test_reach_after_deleting_a_block_is_what_really_runs():
     kinds = ["sliding_attention", "full_attention", "full_attention"]
     m = build(tf.Gemma3TextConfig(**BASE, **SMALL, sliding_window=4, layer_types=kinds)).eval()
     del m.model.layers[0]
-    assert reach(m) == "1 block sees last 4, 1 block sees all"
-    # the block now in place 0 was a full one, but transformers gives it the short mask of that place
+    old = tf.__version__.startswith("4.")           # there a block keeps its own kind
+    assert reach(m) == ("all earlier tokens" if old else "1 block sees last 4, 1 block sees all")
+    # the block now in place 0 was a full one, but transformers 5 gives it the short mask of that place
     del m.model.layers[1]
     ids = torch.arange(1, 13)[None]
     other = ids.clone()
     other[0, 0] = 99
     with torch.no_grad():
-        assert torch.allclose(m(input_ids=ids).logits[0, -1], m(input_ids=other).logits[0, -1])
+        assert torch.allclose(m(input_ids=ids).logits[0, -1], m(input_ids=other).logits[0, -1]) != old
 
 
 def test_dbrx_wrapper_is_opened():
@@ -536,6 +539,23 @@ def test_one_model_at_a_time_and_progress(site):
             break
         time.sleep(0.02)
     assert now["item"]["name"] == "first" and now["models"] == 2 and "left" not in now
+
+
+def test_older_hub_tells_the_size_only(monkeypatch):
+    import huggingface_hub
+    from types import SimpleNamespace as N
+    from layersmith.view import loading
+    asked, told = [], []
+    files = [N(rfilename="model.safetensors", size=100), N(rfilename="pytorch_model.bin", size=100), N(rfilename="config.json", size=1)]
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda name, allow_patterns=None: asked.extend(allow_patterns))
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", lambda self, name, files_metadata: N(siblings=files))
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda name, file: None)
+    monkeypatch.setattr(loading, "_need", lambda name: None)
+    loading._fetch("some/model", lambda *a: told.append(a))
+    assert asked == ["model.safetensors"] and told == [("download", None, 100)]
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda name, file: "/here/" + file)
+    loading._fetch("some/model", lambda *a: told.append(a))
+    assert len(told) == 1
 
 
 def test_missing_library_is_told_before_the_download(monkeypatch):

@@ -43,7 +43,8 @@ a.btn{text-decoration:none;color:inherit}
 #job .track{height:8px;border-radius:4px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;margin:6px 0 4px}#job .track i{display:block;height:100%;width:0;background:var(--hi);border-radius:4px;transition:width .4s}
 #job .track.wait i{width:30%;animation:wait 1.4s ease-in-out infinite alternate}@keyframes wait{to{margin-left:70%}}@media(prefers-reduced-motion:reduce){#job .track.wait i{animation:none;width:100%;opacity:.4}#job .track i{transition:none}}
 #job>p{margin:12px 0 0;color:var(--soft);font-size:12.5px}
-#say{margin:0}#say.bad{color:var(--hi)}
+.bar .opt.hot{flex-wrap:wrap}#say{margin:0;overflow-wrap:anywhere}.bar>div,.bar .opt{min-width:0;max-width:100%}#base{max-width:min(100%,calc(100vw - 40px));text-overflow:ellipsis}#chips label{overflow-wrap:anywhere}
+#say.bad{color:var(--hi)}
 .btn:disabled{opacity:.4;cursor:default}
 select{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:6px;padding:4px 7px;max-width:100%}
 .opt{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
@@ -391,13 +392,13 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
  const STEPS=[["download","Download"],["open","Load into memory"],["read","Run on 4 tokens and check the weights"]],clock=s=>s<60?s+" s":s<3600?Math.floor(s/60)+" min "+s%60+" s":Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";
  const about=s=>s<60?"less than a minute":s<3600?`about ${Math.round(s/60)} min`:`about ${(s/3600).toFixed(1)} hours`;let tucked=false,fetched=false,drawn="";
  id("jobhide").onclick=()=>{tucked=true;id("job").hidden=true};
- const show=j=>{const at=STEPS.findIndex(s=>s[0]===j.step),share=j.total?Math.min(99,Math.floor(100*j.done/j.total)):null;if(j.step==="download")fetched=true;
+ const show=j=>{const at=STEPS.findIndex(s=>s[0]===j.step),share=j.total&&j.done!=null?Math.min(99,Math.floor(100*j.done/j.total)):null;if(j.step==="download")fetched=true;
   id("jobname").textContent="Adding "+j.name;id("jobfoot").textContent=`${clock(j.seconds)} so far. You can keep using this page.`;
   if(drawn!==j.id+j.step){drawn=j.id+j.step;id("steps").replaceChildren(...(at<0?[["start","Looking up the files"],...STEPS]:STEPS).map(([k,t],i)=>{const e=$("li",k===j.step?"on":""),r=$("div");r.append($("span","",t),$("b","",at>=0&&i<at?(k==="download"&&!fetched?"already here":"done"):""));e.append(r);
    if(k===j.step){e.setAttribute("aria-current","step");const k2=$("div","track"),bar=$("i");k2.style.display="block";k2.setAttribute("role","progressbar");k2.setAttribute("aria-label",t);k2.setAttribute("aria-valuemin",0);k2.setAttribute("aria-valuemax",100);k2.append(bar);e.append(k2,$("small"))}return e}))}
   const e=id("steps").querySelector(".on"),track=e.querySelector(".track");e.querySelector("b").textContent=share==null?"":share+"%";track.classList.toggle("wait",share==null);track.firstChild.style.width=share==null?"":share+"%";
   if(share==null)track.removeAttribute("aria-valuenow");else track.setAttribute("aria-valuenow",share);
-  e.querySelector("small").textContent=j.step==="download"?[`${bytes(j.done)} of ${bytes(j.total)}`,j.speed&&bytes(j.speed)+" per second",j.left!=null&&about(j.left)+" left"].filter(Boolean).join(", "):"";
+  e.querySelector("small").textContent=j.step==="download"&&j.done==null?bytes(j.total)+" in all":j.step==="download"?[`${bytes(j.done)} of ${bytes(j.total)}`,j.speed&&bytes(j.speed)+" per second",j.left!=null&&about(j.left)+" left"].filter(Boolean).join(", "):"";
   id("job").hidden=tucked;say(tucked?`Adding ${j.name}: ${(STEPS[at]||[0,"Looking up the files"])[1].toLowerCase()}${share==null?"":", "+share+"%"}.`:"")};
  const follow=async()=>{addbtn.disabled=true;let miss=0;for(;;){let j;try{j=await ask("/progress");if(!j.state)throw 0;miss=0}
    catch(x){if(++miss<5){await new Promise(r=>setTimeout(r,1000));continue}say("The local server did not answer. Is your notebook or terminal still running?",true);break}

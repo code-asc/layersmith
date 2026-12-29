@@ -76,7 +76,7 @@ class _Job:
     def tell(self, step, done=None, total=None):
         self.step, self.done, self.total = step, done, total
         now = time.monotonic()
-        if step == "download" and (not self.recent or now - self.recent[-1][0] > 0.1):
+        if step == "download" and done is not None and (not self.recent or now - self.recent[-1][0] > 0.1):
             self.recent.append((now, done))
 
     def run(self):

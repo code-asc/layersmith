@@ -1,4 +1,9 @@
-# layersmith
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo.svg" alt="layersmith" height="90">
+  </picture>
+</h1>
 
 Look at how Hugging Face language models are built, side by side.
 

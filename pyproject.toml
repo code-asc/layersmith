@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "layersmith"
-version = "0.7.0"
+version = "0.7.1"
 description = "Look at how Hugging Face language models are built, side by side."
 readme = "README.md"
 license = "MIT"

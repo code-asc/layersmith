@@ -4,6 +4,8 @@
 
 Look at how Hugging Face language models are built, side by side.
 
+**[Try the live demo](https://code-asc.github.io/layersmith/)**, nothing to install.
+
 ![A tour of layersmith: zoom in, click a step, reorder models, dark mode, blocks and memory](docs/tour.gif)
 
 Or as a still picture, here the MLP of the same four models:
@@ -231,6 +233,7 @@ uv run pytest
 ```
 
 - `src/layersmith/view/` reads and draws models. It never changes one.
+- `python tools/build_demo.py` rebuilds the live demo in `docs/`.
 - New kinds of tools get their own folder next to `view/`.
 
 ## License

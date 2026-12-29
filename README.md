@@ -228,3 +228,7 @@ uv run pytest
 
 - `src/layersmith/view/` reads and draws models. It never changes one.
 - New kinds of tools get their own folder next to `view/`.
+
+## License
+
+[MIT](LICENSE)

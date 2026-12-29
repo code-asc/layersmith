@@ -4,6 +4,10 @@
 
 Look at how Hugging Face language models are built, side by side.
 
+![A tour of layersmith: zoom in, click a step, reorder models, dark mode, blocks and memory](docs/tour.gif)
+
+Or as a still picture, here the MLP of the same four models:
+
 ![The MLP of four models next to each other](docs/mlp.png)
 
 layersmith runs each model once on 4 tokens and writes down the steps it takes, including the

@@ -6,7 +6,7 @@ Look at how Hugging Face language models are built, side by side.
 
 **[Try the live demo](https://code-asc.github.io/layersmith/)**, nothing to install.
 
-![A tour of layersmith: zoom in, click a step, reorder models, dark mode, blocks and memory](docs/tour.gif)
+![A tour of layersmith: search for a model, watch it download, zoom in, click a step, reorder, dark mode, blocks and memory](docs/tour.gif)
 
 Or as a still picture, here the MLP of the same four models:
 
@@ -18,13 +18,11 @@ also works for models you have changed yourself, such as pruned ones. Your model
 
 ## Install
 
-Clone this repository, then run this in its folder:
-
 ```bash
-pip install .
+pip install git+https://github.com/code-asc/layersmith
 ```
 
-You need Python 3.10 or newer.
+With uv, use `uv add git+https://github.com/code-asc/layersmith`. You need Python 3.10 or newer.
 
 ### Models that need a token
 
@@ -39,8 +37,7 @@ export HF_TOKEN="hf_..."          # macOS and Linux
 $env:HF_TOKEN = "hf_..."          # Windows PowerShell
 ```
 
-Forgot to set it? On localhost, click **Settings** and paste the token there. It is **only valid for this session**:
-it stays in memory, is used when you add a model, and is gone when layersmith stops. You can set other variables there too.
+Forgot to set it? Paste it into the [Settings](#settings-for-this-session) of the localhost page instead.
 
 Running `hf auth login` once works too. Open models, such as `distilgpt2` and `Qwen/Qwen3-0.6B`, need no
 token. Keep the token out of your code and notebooks. layersmith does not put it in the files it saves.
@@ -55,13 +52,19 @@ compare(["distilgpt2", "Qwen/Qwen3-0.6B"])
 
 In a notebook the interactive view appears under the cell. In a script it opens in your browser.
 
+To search for models and add them from the page, open it on localhost:
+
+```python
+compare(["distilgpt2"], localhost=True)
+```
+
 ## Three ways to look
 
 | What you want | Code |
 |---|---|
 | Interactive view under the notebook cell | `compare(models)` |
 | A still picture | `compare(models, picture=True)` |
-| A page in your browser | `compare(models, localhost=True)` |
+| A page in your browser, where you can also add models | `compare(models, localhost=True)` |
 
 The browser page opens at `http://127.0.0.1:8765`, or the next free port. It only listens on your
 own computer. Stop it with `layersmith.stop()`.
@@ -189,8 +192,35 @@ layersmith --help
 - Click a square to look at another block. Orange squares are blocks built differently.
 - Put the models in the order you want: drag a model's name, or use the arrows next to it.
   In the other views, drag the names at the top.
-- On localhost: search Hugging Face and add another model, with its size shown before you download it. Enter a token for gated models under **Settings**, or save the page as one file.
-  What you type in the search box is sent to Hugging Face.
+- Click **Save** to keep the drawing as a picture. On localhost you can also save the whole page as one file.
+
+### Add models from Hugging Face
+
+*On localhost.* Type part of a name to search the text models on Hugging Face, most downloaded first. Each result shows
+its download size, and says if it needs a token or is too big for the memory of your computer. Pick one, then click
+**Add model**. Nothing is downloaded before that.
+
+![Searching Hugging Face from the page](docs/search.png)
+
+While a model loads, a small window shows the step it is at, the percentage, how much is downloaded, the speed and the time left.
+You can keep using the page, hide the window, or reload the page: loading goes on. Models are added one at a time.
+If a model needs a library that you do not have, such as `timm` for Gemma 3n, it says so before the download starts.
+
+![The progress of a model that is being downloaded](docs/loading.png)
+
+The search only lists models that your version of `transformers` can load. It leaves out GGUF, 4-bit, 8-bit and other packed
+versions, and models that need their own code. You can still type any full name, such as `Qwen/Qwen3-0.6B`.
+
+### Settings for this session
+
+*On localhost.* Click **Settings** to enter your `HF_TOKEN` when you did not set it before you started.
+Under **Set another variable** you can enter any other one.
+
+![The settings, with a field for HF_TOKEN](docs/settings.png)
+
+What you enter is **only valid for this session**. It stays in memory on your computer, is only used to search and to load
+the models you add, and is gone when layersmith stops. It is never shown again, and never written to a file or a saved page.
+Some variables, such as `HF_HOME`, are only read when Python starts, so set those before.
 
 ### Light and dark
 
@@ -238,6 +268,9 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 ## Good to know
 
 - It is made for text models that `AutoModelForCausalLM` can load.
+- The page runs on your own computer. What you type in the search box goes to Hugging Face, together with your token if you
+  have set one. Loading a model by name contacts Hugging Face too.
+- A download can be larger than the model in memory, because some files store shared weights twice. Stats counts them once.
 - Steps that do not depend on each other (Q, K and V, or gate and up) are drawn on one row.
 - PyTorch often runs the whole softmax step as one call. Then it is one box here too.
 - The weights have to be in memory, so a model needs about as much free RAM as its files take on disk.
@@ -254,7 +287,7 @@ uv run pytest
 ```
 
 - `src/layersmith/view/` reads and draws models. It never changes one.
-- `python tools/build_demo.py` rebuilds the live demo in `docs/`.
+- `python tools/build_demo.py` rebuilds the live demo in `docs/`. Llama and Gemma need `HF_TOKEN`.
 - New kinds of tools get their own folder next to `view/`.
 
 ## License

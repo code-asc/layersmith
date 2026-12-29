@@ -4,6 +4,8 @@ import os
 import re
 import secrets
 import threading
+import time
+from collections import deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -26,7 +28,7 @@ def _with(values):
                 os.environ[k] = v
 
 
-_BYTES = {"F64": 8, "I64": 8, "F32": 4, "I32": 4, "F16": 2, "BF16": 2, "I16": 2}
+_FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}       # bytes for one weight
 _OTHER = {"gguf", "mlx", "bitsandbytes", "4-bit", "8-bit", "awq", "gptq", "custom_code"}      # formats this cannot load
 
 
@@ -39,18 +41,19 @@ def _memory():
 
 
 def _search(text, token=None):
-    """Text models on Hugging Face that match, the most downloaded first."""
+    """Text models on Hugging Face that match and that this transformers version can load, the most downloaded first."""
     from huggingface_hub import HfApi
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES as known
     found, room = [], _memory()
-    for m in HfApi().list_models(search=text, filter="transformers", pipeline_tag="text-generation", sort="downloads", limit=30,
-                                 expand=["downloads", "gated", "safetensors", "tags"], token=token):
-        if _OTHER & set(m.tags or []):
+    for m in HfApi().list_models(search=text, filter="transformers", pipeline_tag="text-generation", sort="downloads", limit=40,
+                                 expand=["downloads", "gated", "safetensors", "tags", "config"], token=token):
+        if _OTHER & set(m.tags or []) or (m.config or {}).get("model_type") not in known:
             continue
         kinds = dict(m.safetensors.parameters) if m.safetensors else {}
-        size = sum(n * _BYTES.get(kind, 1) for kind, n in kinds.items())
-        found.append({"name": m.id, "downloads": m.downloads or 0, "gated": bool(m.gated),
-                      "weights": m.safetensors.total if m.safetensors else None, "size": size or None,
-                      "large": bool(room and size > room)})
+        if sum(n for kind, n in kinds.items() if kind not in _FLOATS) > 0.1 * sum(kinds.values()):      # packed weights
+            continue
+        size = sum(n * _FLOATS.get(kind, 1) for kind, n in kinds.items())
+        found.append({"name": m.id, "downloads": m.downloads or 0, "gated": bool(m.gated), "size": size or None, "large": bool(room and size > room)})
         if len(found) == 8:
             break
     return found
@@ -60,6 +63,47 @@ def _hide(text, values):
     for v in sorted(filter(None, values), key=len, reverse=True):
         text = text.replace(v, "•••")
     return text
+
+
+class _Job:
+    """One model being added. It runs on its own, so a page can be closed or reloaded while a large model downloads."""
+
+    def __init__(self, server, name):
+        self.server, self.name, self.id = server, name, secrets.token_hex(4)
+        self.state, self.step, self.done, self.total = "working", "start", None, None
+        self.began, self.ended, self.recent, self.item, self.error, self.gated = time.monotonic(), None, deque(maxlen=400), None, None, False
+
+    def tell(self, step, done=None, total=None):
+        self.step, self.done, self.total = step, done, total
+        now = time.monotonic()
+        if step == "download" and (not self.recent or now - self.recent[-1][0] > 0.1):
+            self.recent.append((now, done))
+
+    def run(self):
+        s, given = self.server, dict(self.server.given)
+        try:
+            with _with(given):
+                self.item = s.load(self.name, self.tell)
+            s.data.append(self.item)
+            state = "done"
+        except Exception as e:
+            why = _hide(str(e), given.values()).strip()       # hide before cutting, so half a token cannot be left
+            self.error, self.gated, state = f"Could not add {self.name}. {type(e).__name__}: {why[:400]}", "HF_TOKEN" in why, "failed"
+        self.ended, self.state = time.monotonic(), state
+
+    def status(self):
+        now, out = time.monotonic(), {"id": self.id, "name": self.name, "state": self.state, "step": self.step, "done": self.done, "total": self.total}
+        out["seconds"] = round((self.ended or now) - self.began)
+        recent = [(t, n) for t, n in list(self.recent) if now - t < 15]
+        if self.state == "working" and self.step == "download" and len(recent) > 1 and now - recent[0][0] > 2:
+            speed = (recent[-1][1] - recent[0][1]) / (now - recent[0][0])
+            if speed > 0:
+                out["speed"], out["left"] = round(speed), round((self.total - self.done) / speed)
+        if self.state == "done":
+            out["item"] = self.item
+        if self.state == "failed":
+            out["error"], out["token"] = self.error, self.gated
+        return out
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -103,6 +147,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._settings(raw, reply)
         if self.path == "/search":
             return self._find(raw, reply)
+        if self.path == "/progress":
+            job = s.job
+            return reply({**(job.status() if job else {"state": "none"}), "models": len(s.data)})
         if self.path != "/add":
             return reply({"error": "Not found"}, 404)
         try:
@@ -111,17 +158,12 @@ class _Handler(BaseHTTPRequestHandler):
             return reply({"error": "Type a model name first."}, 400)
         if not re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)?", name):
             return reply({"error": "Use a Hugging Face name, like Qwen/Qwen3-0.6B."}, 400)
-        given = {}
-        try:
-            with s.lock:
-                given = dict(s.given)
-                with _with(given):
-                    item = s.load(name)
-                s.data.append(item)
-        except Exception as e:
-            why = _hide(str(e), given.values()).strip()[:400]       # hide first, so a cut cannot leave half a token
-            return reply({"error": f"Could not add {name}. {type(e).__name__}: {why}", "token": "HF_TOKEN" in why}, 422)
-        reply(item)
+        with s.lock:
+            if s.job and s.job.state == "working":
+                return reply({"error": f"{s.job.name} is still loading. Add the next model when it is done."}, 409)
+            job = s.job = _Job(s, name)
+        threading.Thread(target=job.run, daemon=True).start()
+        reply({"id": job.id, "name": name}, 202)
 
     def _find(self, raw, reply):
         try:
@@ -170,6 +212,7 @@ def serve(data, start, render, load, port=None):
                 raise OSError(f"Port {port} is already in use. Pick another one, or leave port out and a free one is chosen.") from e
     server.daemon_threads = True
     server.data, server.start, server.render, server.load = data, start, render, load
+    server.job = None
     server.given = {}       # variables typed into the page: only in memory, gone when the server stops
     server.token, server.lock, server.key = secrets.token_urlsafe(24), threading.Lock(), DEFAULT_PORT if port is None else port
     _running[server.key] = server

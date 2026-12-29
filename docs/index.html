@@ -24,8 +24,26 @@ button{font:inherit;color:inherit}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .btn{border:1px solid var(--line);background:none;border-radius:7px;padding:6px 12px;cursor:pointer}
 a.btn{text-decoration:none;color:inherit}
-#add{display:inline-flex;gap:6px}#add input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:210px;max-width:60vw}
-.opt[draggable=true]{cursor:grab}#say{margin:0}#say.bad{color:var(--hi)}
+#add{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}#find{position:relative}
+#hits{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:440px;max-width:calc(100vw - 32px);max-height:min(420px,60vh);overflow:auto;background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:5px}
+#hits>p{margin:0;padding:7px 9px;color:var(--soft);font-size:12.5px}#hits [role=option]{padding:7px 9px;border-radius:6px;cursor:pointer;overflow-wrap:anywhere}#hits [role=option] small{display:block;color:var(--soft);font-size:12.5px}
+#hits [aria-selected=true]{background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)}#hits em{font-style:normal;color:var(--hi)}
+#add input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:min(270px,calc(100vw - 150px));box-sizing:border-box}
+.opt[draggable=true]{cursor:grab}.bar>#set{display:grid;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px 14px;background:var(--panel);justify-items:start}
+#set h2{margin:0}#set p{margin:0;max-width:75ch}#set .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#set details{margin:0}#set details .row{margin-top:8px}
+#set input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:260px;max-width:70vw}
+#set code{font:13px ui-monospace,Menlo,monospace}#set a{color:inherit}#setsay.bad{color:var(--hi)}#given{display:grid;gap:6px}
+#saver{position:relative}#saver .btn::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+#savemenu{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:270px;background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:5px}
+#savemenu>*{display:block;width:100%;box-sizing:border-box;text-align:left;border:0;background:none;color:inherit;text-decoration:none;padding:7px 10px;border-radius:6px;cursor:pointer}#savemenu>:hover,#savemenu>:focus{background:var(--panel)}#savemenu small{display:block;color:var(--soft);font-size:12.5px}
+#job{position:fixed;z-index:10;right:18px;bottom:18px;width:390px;max-width:calc(100vw - 36px);box-sizing:border-box;background:var(--box);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0005;padding:15px 17px}
+#job .top{display:flex;gap:12px;align-items:start;justify-content:space-between}#job h2{margin:0;font-size:15px;overflow-wrap:anywhere}#job .btn{padding:3px 10px}
+#job ol{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:9px}#job li{color:var(--soft)}#job li>div{display:flex;justify-content:space-between;gap:12px}#job li b{font-variant-numeric:tabular-nums;font-weight:600}
+#job li.on{color:var(--ink);font-weight:600}#job li small{display:block;font-weight:400;font-size:12.5px;color:var(--soft);font-variant-numeric:tabular-nums}
+#job .track{height:8px;border-radius:4px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;margin:6px 0 4px}#job .track i{display:block;height:100%;width:0;background:var(--hi);border-radius:4px;transition:width .4s}
+#job .track.wait i{width:30%;animation:wait 1.4s ease-in-out infinite alternate}@keyframes wait{to{margin-left:70%}}@media(prefers-reduced-motion:reduce){#job .track.wait i{animation:none;width:100%;opacity:.4}#job .track i{transition:none}}
+#job>p{margin:12px 0 0;color:var(--soft);font-size:12.5px}
+#say{margin:0}#say.bad{color:var(--hi)}
 .btn:disabled{opacity:.4;cursor:default}
 select{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:6px;padding:4px 7px;max-width:100%}
 .opt{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
@@ -84,6 +102,7 @@ td.hi{background:var(--hibg)}td small{display:block;color:var(--hi);font-size:12
 #info .btn{padding:3px 10px}
 #info .cols{display:grid;gap:4px 26px}#info .cols>div{min-width:0}
 #info code{font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere;display:block;margin-top:2px}#info small{color:var(--soft);font-size:12.5px;display:block}
+#brand img{display:block;height:40px}
 #theme{margin-left:auto}
 @media (max-width:600px){.bar{position:static}.bar .seg{flex-wrap:wrap}.bar .seg button{border:0;padding:6px 9px}#theme{margin-left:0}}
 .head{display:flex;align-items:center;justify-content:center;gap:2px;width:100%}
@@ -117,13 +136,24 @@ paint();OS.addEventListener("change",paint);
 </head><body>
 <header class="demo"><a href="https://github.com/code-asc/layersmith"><img src="logo.svg" alt="layersmith"></a><nav aria-label="Examples"><a href="./" aria-current=page>Four models</a><a href="pruning.html">Before and after pruning</a></nav><p>Four language models side by side. Click any step to see what it does, or drag a name to reorder.</p><a class="get" href="https://github.com/code-asc/layersmith#install">Use it on your own models</a></header>
 <div class="bar">
- <div><div class="seg" role="group" aria-label="What to show" id="seg">
+ <div><a id="brand" href="https://github.com/code-asc/layersmith" target="_blank" rel="noopener" hidden><img src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 533 128%22 role=%22img%22 aria-label=%22layersmith%22%3E%3Cdefs%3E%3ClinearGradient id=%22hot%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%23fff0a8%22/%3E%3Cstop offset=%22.4%22 stop-color=%22%23ffb01f%22/%3E%3Cstop offset=%221%22 stop-color=%22%23ff4d14%22/%3E%3C/linearGradient%3E%3ClinearGradient id=%22bg%22 x1=%220%22 y1=%220%22 x2=%220%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%232a2d3a%22/%3E%3Cstop offset=%221%22 stop-color=%22%23101118%22/%3E%3C/linearGradient%3E%3CradialGradient id=%22gl%22%3E%3Cstop offset=%220%22 stop-color=%22%23ff7a1a%22 stop-opacity=%22.75%22/%3E%3Cstop offset=%221%22 stop-color=%22%23ff7a1a%22 stop-opacity=%220%22/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width=%22533%22 height=%22128%22 rx=%2229%22 fill=%22url(%23bg)%22/%3E%3Crect x=%221%22 y=%221%22 width=%22531%22 height=%22126%22 rx=%2228%22 fill=%22none%22 stroke=%22%23fff%22 stroke-opacity=%22.16%22 stroke-width=%222%22/%3E%3Cpath fill=%22%2330354a%22 d=%22M23 86L64 106.5V115.5L23 95Z%22/%3E%3Cpath fill=%22%2323273a%22 d=%22M105 86L64 106.5V115.5L105 95Z%22/%3E%3Cpath fill=%22%234a5068%22 d=%22M64 65.5L105 86L64 106.5L23 86Z%22/%3E%3Cpath fill=%22%236b2430%22 d=%22M23 68L64 88.5V97.5L23 77Z%22/%3E%3Cpath fill=%22%234c1a2b%22 d=%22M105 68L64 88.5V97.5L105 77Z%22/%3E%3Cpath fill=%22%238a3a3a%22 d=%22M64 47.5L105 68L64 88.5L23 68Z%22/%3E%3Cellipse cx=%2264%22 cy=%2252%22 rx=%2260%22 ry=%2238%22 fill=%22url(%23gl)%22/%3E%3Cpath fill=%22%23f0480f%22 d=%22M23 48L64 68.5V77.5L23 57Z%22/%3E%3Cpath fill=%22%23c22c0c%22 d=%22M105 48L64 68.5V77.5L105 57Z%22/%3E%3Cpath fill=%22url(%23hot)%22 d=%22M64 27.5L105 48L64 68.5L23 48Z%22/%3E%3Cpath fill=%22%23ffe9a0%22 d=%22M101 15Q101 24 110 24Q101 24 101 33Q101 24 92 24Q101 24 101 15Z%22/%3E%3Cpath fill=%22%23ffe9a0%22 d=%22M25 22Q25 27 30 27Q25 27 25 32Q25 27 20 27Q25 27 25 22Z%22/%3E%3Cpath fill=%22%23ffe9a0%22 d=%22M88 10Q88 14 92 14Q88 14 88 18Q88 14 84 14Q88 14 88 10Z%22/%3E%3Cpath fill=%22%23f0f0ee%22 d=%22M151 88V37.6H160.1V88ZM180.3 89Q176.5 89 173.4 87.7Q170.4 86.3 168.7 83.8Q166.9 81.2 166.9 77.6Q166.9 73.9 168.7 71.4Q170.4 68.9 173.5 67.7Q176.7 66.4 180.7 66.4H190.5V64.4Q190.5 61.9 188.9 60.2Q187.3 58.6 183.9 58.6Q180.5 58.6 178.8 60.2Q177.2 61.7 176.7 64.2L168.3 61.4Q169.2 58.6 171.1 56.4Q173 54.1 176.2 52.7Q179.4 51.3 184 51.3Q191.1 51.3 195.2 54.8Q199.3 58.3 199.3 65V78.4Q199.3 80.5 201.3 80.5H204.2V88H198.1Q195.5 88 193.7 86.7Q192 85.4 192 83.2V83.2H190.6Q190.4 84 189.4 85.4Q188.3 86.8 186.2 87.9Q184 89 180.3 89ZM181.9 81.7Q185.7 81.7 188.1 79.5Q190.5 77.4 190.5 73.9V73.2H181.4Q178.8 73.2 177.4 74.2Q176 75.3 176 77.3Q176 79.2 177.5 80.4Q179 81.7 181.9 81.7ZM213.7 102.4V94.5H233.1Q235.2 94.5 235.2 92.3V83.3H233.9Q233.3 84.5 232.1 85.8Q230.8 87 228.7 87.8Q226.7 88.6 223.4 88.6Q219.2 88.6 216.1 86.7Q213 84.8 211.2 81.4Q209.5 78 209.5 73.6V52.3H218.6V72.9Q218.6 76.9 220.6 78.9Q222.6 80.9 226.2 80.9Q230.4 80.9 232.7 78.2Q235 75.4 235 70.4V52.3H244.1V94.3Q244.1 98 241.9 100.2Q239.8 102.4 236.2 102.4ZM269.4 89Q264.1 89 260 86.7Q256 84.5 253.7 80.3Q251.4 76.2 251.4 70.6V69.7Q251.4 64.1 253.7 60Q255.9 55.8 259.9 53.5Q264 51.3 269.3 51.3Q274.5 51.3 278.4 53.6Q282.3 56 284.5 60.1Q286.6 64.2 286.6 69.7V72.8H260.6Q260.8 76.5 263.4 78.8Q266 81.1 269.7 81.1Q273.5 81.1 275.3 79.4Q277.1 77.8 278.1 75.8L285.5 79.6Q284.5 81.5 282.6 83.7Q280.7 85.9 277.5 87.5Q274.3 89 269.4 89ZM260.7 66H277.4Q277.1 62.9 274.9 61.1Q272.7 59.2 269.2 59.2Q265.5 59.2 263.4 61.1Q261.2 62.9 260.7 66ZM293.7 88V52.3H302.6V56.3H303.9Q304.7 54.2 306.6 53.2Q308.4 52.1 310.8 52.1H315.2V60.2H310.7Q307.2 60.2 305 62Q302.8 63.9 302.8 67.7V88ZM336 89Q329.1 89 324.6 86Q320.1 83 319.2 77.3L327.6 75.2Q328.1 77.7 329.2 79.1Q330.4 80.6 332.2 81.2Q334 81.8 336 81.8Q339.2 81.8 340.7 80.7Q342.2 79.6 342.2 77.9Q342.2 76.3 340.8 75.4Q339.4 74.5 336.2 73.9L334.2 73.5Q330.4 72.8 327.3 71.5Q324.2 70.3 322.4 68.1Q320.5 65.8 320.5 62.3Q320.5 57 324.4 54.1Q328.3 51.3 334.6 51.3Q340.6 51.3 344.5 53.9Q348.5 56.6 349.7 60.9L341.3 63.5Q340.7 60.8 339 59.6Q337.2 58.5 334.6 58.5Q332 58.5 330.6 59.4Q329.3 60.3 329.3 61.9Q329.3 63.6 330.7 64.4Q332.2 65.2 334.6 65.7L336.6 66Q340.7 66.8 343.9 67.9Q347.2 69.1 349.1 71.3Q351 73.5 351 77.3Q351 82.9 347 85.9Q342.9 89 336 89ZM357.9 88V52.3H366.9V56.2H368.2Q369.1 54.4 371.3 53Q373.4 51.7 377 51.7Q380.8 51.7 383.1 53.2Q385.4 54.7 386.6 57H387.9Q389.1 54.7 391.4 53.2Q393.6 51.7 397.7 51.7Q401 51.7 403.7 53.1Q406.4 54.5 408 57.4Q409.6 60.2 409.6 64.5V88H400.6V65.2Q400.6 62.2 399.1 60.7Q397.5 59.3 394.8 59.3Q391.7 59.3 390 61.3Q388.3 63.2 388.3 66.9V88H379.3V65.2Q379.3 62.2 377.7 60.7Q376.2 59.3 373.5 59.3Q370.4 59.3 368.7 61.3Q367 63.2 367 66.9V88ZM418.4 88V52.3H427.5V88ZM423 48.1Q420.5 48.1 418.8 46.5Q417.1 44.9 417.1 42.4Q417.1 39.8 418.8 38.2Q420.5 36.6 423 36.6Q425.5 36.6 427.1 38.2Q428.8 39.8 428.8 42.4Q428.8 44.9 427.1 46.5Q425.5 48.1 423 48.1ZM450.3 88Q446.7 88 444.5 85.8Q442.3 83.6 442.3 79.9V59.8H433.4V52.3H442.3V41.2H451.4V52.3H461.2V59.8H451.4V78.4Q451.4 80.5 453.4 80.5H460.3V88ZM468.4 88V37.6H477.5V56.7H478.8Q479.4 55.5 480.6 54.4Q481.8 53.2 483.9 52.5Q485.9 51.7 489.1 51.7Q493.3 51.7 496.4 53.6Q499.5 55.5 501.2 58.9Q503 62.2 503 66.7V88H493.9V67.4Q493.9 63.4 491.9 61.4Q489.9 59.3 486.3 59.3Q482.1 59.3 479.8 62.1Q477.5 64.9 477.5 69.9V88Z%22/%3E%3C/svg%3E" alt="layersmith"></a><div class="seg" role="group" aria-label="What to show" id="seg">
   <button data-v="all">Whole model</button><button data-v="attn">Attention</button><button data-v="mlp">MLP</button><button data-v="diff">Differences</button><button data-v="blocks">Blocks</button><button data-v="stats">Stats</button></div>
-  <button class="btn" id="save" hidden>Save picture</button>
-  <a class="btn" id="page" href="/download" hidden>Save page</a>
-  <form id="add" hidden><input id="addname" type="text" placeholder="Qwen/Qwen3-0.6B" aria-label="Hugging Face model name" autocomplete="off" spellcheck="false" required><button class="btn">Add model</button></form>
+  <span id="saver"><button class="btn" id="savebtn" aria-haspopup="menu" aria-expanded="false" aria-controls="savemenu">Save</button>
+   <div id="savemenu" role="menu" aria-label="Save" hidden><button id="save" role="menuitem" tabindex="-1" hidden>Picture<small>The drawing you see now</small></button><a id="page" role="menuitem" tabindex="-1" href="/download" hidden>Page<small>Everything in one file you can send</small></a></div></span>
+  <form id="add" hidden><label for="addname">Add from Hugging Face</label><span id="find"><input id="addname" type="text" placeholder="Search models, e.g. qwen3" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" required><div id="hits" hidden><p id="hint" role="status"></p><div id="list" role="listbox" aria-label="Models on Hugging Face"></div></div></span><button class="btn">Add model</button></form>
+  <button class="btn" id="setbtn" aria-expanded="false" aria-controls="set" hidden>Settings</button>
   <div class="seg" role="group" aria-label="Colours" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div></div>
+ <section id="set" aria-label="Settings" hidden>
+  <h2>Settings for this session</h2>
+  <p><b>Only valid for this session.</b> What you enter is used when you add a model. It stays in memory on this computer and is gone when layersmith stops. It is not written to a file or to a saved page.</p>
+  <form class="row" id="tokenform" method="post"><label for="tokenval"><code>HF_TOKEN</code></label><input id="tokenval" type="password" placeholder="hf_..." autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required><button class="btn">Use for this session</button></form>
+  <p>Needed for gated models, such as Llama and Gemma. Accept the terms on the model's page first, then <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">make a token with read access</a>.</p>
+  <details><summary>Set another variable</summary><form class="row" id="varform" method="post"><input id="varname" placeholder="NAME" aria-label="Variable name" autocomplete="off" spellcheck="false" required><input id="varval" type="password" placeholder="value" aria-label="Variable value" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required><button class="btn">Use for this session</button></form>
+   <p>Some variables, such as HF_HOME, are only read when Python starts. Set those before you start it.</p></details>
+  <div id="given"></div><p id="setsay" role="status" hidden></p>
+ </section>
  <p id="say" role="status" hidden></p>
+ <section id="job" aria-label="Loading a model" hidden><div class="top"><h2 id="jobname"></h2><button class="btn" id="jobhide">Hide</button></div><ol id="steps"></ol><p id="jobfoot"></p></section>
  <div><span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
   <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
   <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label></div>
@@ -304,7 +334,7 @@ function estimate(w){
    out.append($("div","",M[i].name),t,n)})};show()}
 function draw(){main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
- const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;
+ const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
  g.querySelectorAll(".step,.move").forEach(x=>x.remove());
@@ -313,7 +343,12 @@ async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidt
  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(d)}</foreignObject></svg>`;
  const give=(u,n)=>{const a=$("a");a.href=u;a.download=n;a.click()},url="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
  try{const im=new Image();im.src=url;await im.decode();const c=$("canvas");c.width=W*2;c.height=H*2;const x=c.getContext("2d");x.scale(2,2);x.drawImage(im,0,0);give(c.toDataURL("image/png"),"models.png")}catch(e){give(url,"models.svg")}}
-id("save").onclick=save;
+id("save").onclick=()=>{menu(false);save()};
+const items=()=>[...id("savemenu").children].filter(e=>!e.hidden),menu=(on,focus)=>{id("savemenu").hidden=!on;id("savebtn").setAttribute("aria-expanded",on);if(on)items()[0].focus();else if(focus)id("savebtn").focus()};
+id("savebtn").onclick=()=>menu(id("savemenu").hidden);id("page").onclick=()=>menu(false);
+id("saver").onkeydown=e=>{if(id("savemenu").hidden)return;const l=items(),n=l.indexOf(document.activeElement);
+ if(e.key==="Escape"){e.stopPropagation();menu(false,true)}else if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();e.stopPropagation();l[(n+(e.key==="ArrowDown"?1:-1)+l.length)%l.length].focus()}};
+id("saver").addEventListener("focusout",e=>{if(e.relatedTarget&&!id("saver").contains(e.relatedTarget))menu(false)});addEventListener("pointerdown",e=>{if(!id("saver").contains(e.target))menu(false)});
 const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.t===theme);b.onclick=()=>{theme=b.dataset.t;try{localStorage.setItem("layersmith-theme",theme)}catch(e){}paint();themes()}});themes();
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
 sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes"].forEach(k=>id(k).onchange=draw);
@@ -321,12 +356,62 @@ document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.datase
 function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));
  const l=$("label","opt"),c=$("input");c.type="checkbox";c.checked=true;c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);l.dataset.m=i;id("chips").append(l);
  const many=M.length>1;order.forEach(n=>drags(id("chips").querySelector(`[data-m="${n}"]`),n));id("chips").hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
-if(SERVER){id("add").hidden=id("page").hidden=false;
- id("add").onsubmit=async e=>{e.preventDefault();const f=id("addname"),b=e.target.querySelector("button"),say=(t,bad)=>{const s=id("say");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t},name=f.value.trim();
-  b.disabled=true;say(`Loading ${name}. The first time it also has to download, which can take a while.`);
-  try{const r=await fetch("/add",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify({name})}),d=await r.json();
-   if(d.error)say(d.error,true);else{M.push(d);add(d);bases();draw();say("");f.value=""}}
-  catch(x){say("The local server did not answer. Is your notebook or terminal still running?",true)}b.disabled=false}}
+if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hidden=false;
+ const panel=on=>{id("set").hidden=!on;id("setbtn").setAttribute("aria-expanded",on)},tell=(t,bad)=>{const s=id("setsay");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t};
+ const settings=async(q,done)=>{try{const r=await fetch("/settings",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)}),d=await r.json();
+   if(d.error){tell(d.error,true);return false}
+   id("given").replaceChildren(...d.names.map(n=>{const e=$("div","row"),b=$("button","btn","Forget");b.setAttribute("aria-label","Forget "+n);b.onclick=()=>settings({name:n,value:null},n+" was forgotten.");e.append($("code","",n),$("span","","is set for this session"),b);return e}));
+   tell(done||(d.token&&!d.names.includes("HF_TOKEN")?"HF_TOKEN is already set in your environment. You only need to enter one here to use a different one.":""));return true}
+  catch(x){tell("The local server did not answer. Is your notebook or terminal still running?",true);return false}};
+ id("setbtn").onclick=()=>{const on=id("set").hidden;panel(on);if(on)settings({})};
+ id("tokenform").onsubmit=async e=>{e.preventDefault();const f=id("tokenval"),v=f.value;f.value="";if(await settings({name:"HF_TOKEN",value:v},"HF_TOKEN is set. Now add your model."))say("")};
+ id("varform").onsubmit=async e=>{e.preventDefault();const n=id("varname"),f=id("varval"),v=f.value;f.value="";if(await settings({name:n.value.trim(),value:v},n.value.trim()+" is set."))n.value=""};
+ const say=(t,bad)=>{const s=id("say");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t};
+ // ---- search Hugging Face while typing
+ const box_=id("addname"),hits=id("hits"),list=id("list"),HELP="Type part of a name to search the text models on Hugging Face, most downloaded first.";let asked=0,wait=0,at=-1;
+ const many=x=>x>=1e6?(x/1e6).toFixed(1)+"M":x>=1e3?Math.round(x/1e3)+"K":String(x),opened=on=>{hits.hidden=!on;box_.setAttribute("aria-expanded",on);if(!on){at=-1;box_.removeAttribute("aria-activedescendant")}};
+ const mark=n=>{const o=[...list.children];if(!o.length)return;at=(n+o.length)%o.length;o.forEach((e,i)=>e.setAttribute("aria-selected",i===at));o[at].scrollIntoView({block:"nearest"});box_.setAttribute("aria-activedescendant",o[at].id)};
+ const take=m=>{asked++;clearTimeout(wait);box_.value=m.name;opened(false);box_.focus();opened(false);
+  say(m.name+(m.size?` is a download of about ${bytes(m.size)}. `:" is picked. ")+(m.large?"That is more than the memory of this computer, so it will probably not load. ":"")+(m.gated?"It needs a token, which you can enter under Settings. ":"")+"Click Add model to load it.",m.large)};
+ const search=async()=>{const text=box_.value.trim(),n=++asked;list.replaceChildren();at=-1;opened(true);
+  if(text.length<2){id("hint").textContent=HELP;return}
+  id("hint").textContent="Searching Hugging Face…";
+  try{const r=await fetch("/search",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify({text})}),d=await r.json();if(n!==asked)return;
+   if(d.error){id("hint").textContent=d.error;return}
+   id("hint").textContent=d.found.length?"From Hugging Face. Pick one, then click Add model.":"No text model that layersmith can load matches this. Check the spelling, or type a full name.";
+   d.found.forEach((m,i)=>{const o=$("div"),s=$("small","",[m.size&&bytes(m.size)+" to download",many(m.downloads)+" downloads"].filter(Boolean).join(", "));o.id="hit"+i;o.setAttribute("role","option");o.setAttribute("aria-selected",false);
+    if(m.gated)s.append(", ",$("em","","needs a token"));if(m.large)s.append(", ",$("em","","too big for this computer"));
+    o.append($("div","",m.name),s);o.onmousedown=e=>e.preventDefault();o.onclick=()=>take(m);o._m=m;list.append(o)})}
+  catch(x){if(n===asked)id("hint").textContent="The local server did not answer. Is your notebook or terminal still running?"}};
+ box_.oninput=()=>{asked++;clearTimeout(wait);wait=setTimeout(search,250)};box_.onfocus=()=>{if(hits.hidden)search()};box_.onblur=()=>{clearTimeout(wait);asked++;opened(false)};
+ box_.onkeydown=e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();if(hits.hidden)search();else mark(at<0&&e.key==="ArrowUp"?-1:at+(e.key==="ArrowDown"?1:-1))}
+  else if(e.key==="Enter"&&at>=0&&!hits.hidden){e.preventDefault();take(list.children[at]._m)}else if(e.key==="Escape"&&!hits.hidden){e.preventDefault();clearTimeout(wait);asked++;opened(false)}};
+ // ---- progress of the model that is being added
+ const ask=async(path,q={})=>(await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)})).json(),addbtn=id("add").querySelector("button");
+ const STEPS=[["download","Download"],["open","Load into memory"],["read","Run on 4 tokens and check the weights"]],clock=s=>s<60?s+" s":s<3600?Math.floor(s/60)+" min "+s%60+" s":Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";
+ const about=s=>s<60?"less than a minute":s<3600?`about ${Math.round(s/60)} min`:`about ${(s/3600).toFixed(1)} hours`;let tucked=false,fetched=false,drawn="";
+ id("jobhide").onclick=()=>{tucked=true;id("job").hidden=true};
+ const show=j=>{const at=STEPS.findIndex(s=>s[0]===j.step),share=j.total?Math.min(99,Math.floor(100*j.done/j.total)):null;if(j.step==="download")fetched=true;
+  id("jobname").textContent="Adding "+j.name;id("jobfoot").textContent=`${clock(j.seconds)} so far. You can keep using this page.`;
+  if(drawn!==j.id+j.step){drawn=j.id+j.step;id("steps").replaceChildren(...(at<0?[["start","Looking up the files"],...STEPS]:STEPS).map(([k,t],i)=>{const e=$("li",k===j.step?"on":""),r=$("div");r.append($("span","",t),$("b","",at>=0&&i<at?(k==="download"&&!fetched?"already here":"done"):""));e.append(r);
+   if(k===j.step){e.setAttribute("aria-current","step");const k2=$("div","track"),bar=$("i");k2.style.display="block";k2.setAttribute("role","progressbar");k2.setAttribute("aria-label",t);k2.setAttribute("aria-valuemin",0);k2.setAttribute("aria-valuemax",100);k2.append(bar);e.append(k2,$("small"))}return e}))}
+  const e=id("steps").querySelector(".on"),track=e.querySelector(".track");e.querySelector("b").textContent=share==null?"":share+"%";track.classList.toggle("wait",share==null);track.firstChild.style.width=share==null?"":share+"%";
+  if(share==null)track.removeAttribute("aria-valuenow");else track.setAttribute("aria-valuenow",share);
+  e.querySelector("small").textContent=j.step==="download"?[`${bytes(j.done)} of ${bytes(j.total)}`,j.speed&&bytes(j.speed)+" per second",j.left!=null&&about(j.left)+" left"].filter(Boolean).join(", "):"";
+  id("job").hidden=tucked;say(tucked?`Adding ${j.name}: ${(STEPS[at]||[0,"Looking up the files"])[1].toLowerCase()}${share==null?"":", "+share+"%"}.`:"")};
+ const follow=async()=>{addbtn.disabled=true;let miss=0;for(;;){let j;try{j=await ask("/progress");if(!j.state)throw 0;miss=0}
+   catch(x){if(++miss<5){await new Promise(r=>setTimeout(r,1000));continue}say("The local server did not answer. Is your notebook or terminal still running?",true);break}
+   if(j.state==="working"){show(j);await new Promise(r=>setTimeout(r,400));continue}
+   if(j.state==="done"){M.push(j.item);add(j.item);bases();draw();say(`${j.name} was added in ${clock(j.seconds)}.`);if(box_.value.trim()===j.name)box_.value=""}
+   else if(j.state==="failed"){say(j.error+(j.token?" You can enter the token under Settings.":""),true);if(j.token){panel(true);settings({})}}
+   break}
+  id("job").hidden=true;addbtn.disabled=false};
+ const start=name=>{tucked=fetched=false;drawn="";show({id:"",name,step:"start",seconds:0})};
+ id("add").onsubmit=async e=>{e.preventDefault();clearTimeout(wait);asked++;opened(false);const name=box_.value.trim();addbtn.disabled=true;start(name);
+  try{const d=await ask("/add",{name});if(d.error){id("job").hidden=true;say(d.error,true);addbtn.disabled=false}else follow()}
+  catch(x){id("job").hidden=true;addbtn.disabled=false;say("The local server did not answer. Is your notebook or terminal still running?",true)}};
+ // opened or reloaded while a model loads: pick it up again
+ ask("/progress").then(j=>{if(j.state==="working"){start(j.name);follow()}else if(j.models>M.length)location.reload()}).catch(()=>{})}
 id("sizes").checked=START.sizes;M.slice().forEach(add);
 addEventListener("keydown",e=>{if(cur==null||/SELECT|INPUT/.test(e.target.tagName))return;const n=e.key==="ArrowDown"?cur+1:e.key==="ArrowUp"?cur-1:null;if(e.key==="Escape")choose(cur);else if(n!=null&&rows[n]){e.preventDefault();choose(n,true)}});
 bases();draw();

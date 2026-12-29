@@ -1,4 +1,5 @@
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -121,6 +122,18 @@ def call(url, body=None, **headers):
         return e.code, e.read().decode()
 
 
+def add(url, name, key):
+    """Add a model and wait for it, as the page does."""
+    status, answer = call(url + "/add", {"name": name}, **key)
+    assert status == 202 and json.loads(answer)["name"] == name
+    for _ in range(600):
+        now = json.loads(call(url + "/progress", {}, **key)[1])
+        if now["state"] != "working":
+            return now
+        time.sleep(0.05)
+    raise AssertionError("still loading")
+
+
 def test_server(site):
     server, url = site
     assert server.server_address[0] == "127.0.0.1"
@@ -131,8 +144,9 @@ def test_server(site):
     assert call(url + "/add", {"name": "small"})[0] == 403                      # no key
     key = {"X-Layersmith": server.token}
     assert call(url + "/add", {"name": "../x"}, **key)[0] == 400
-    status, item = call(url + "/add", {"name": "small"}, **key)
-    assert status == 200 and json.loads(item)["name"] == "small"
+    assert call(url + "/progress", {})[0] == 403 and json.loads(call(url + "/progress", {}, **key)[1]) == {"state": "none", "models": 1}
+    now = add(url, "small", key)
+    assert now["state"] == "done" and now["item"]["name"] == "small" and now["models"] == 2
     assert len(server.data) == 2
 
 
@@ -363,9 +377,9 @@ def test_settings_are_used_only_while_a_model_loads(site, monkeypatch):
     monkeypatch.delenv("MY_SETTING", raising=False)
     seen, load = [], server.load
 
-    def spy(name):
+    def spy(name, tell):
         seen.append((get_token(), os.environ.get("MY_SETTING")))
-        return load(name)
+        return load(name, tell)
     server.load = spy
     assert call(url + "/settings", {"name": "HF_TOKEN", "value": "x"})[0] == 403                    # no key
     for name, value in (("HF_TOKEN", " hf_typed_in_the_page "), ("MY_SETTING", "yes")):
@@ -373,13 +387,13 @@ def test_settings_are_used_only_while_a_model_loads(site, monkeypatch):
         assert status == 200 and value.strip() not in answer
     assert json.loads(answer) == {"names": ["HF_TOKEN", "MY_SETTING"], "token": True}
     assert os.environ["HF_TOKEN"] == "hf_from_the_environment"
-    assert call(url + "/add", {"name": "small"}, **key)[0] == 200
+    assert add(url, "small", key)["state"] == "done"
     assert seen == [("hf_typed_in_the_page", "yes")]
     assert os.environ["HF_TOKEN"] == "hf_from_the_environment" and "MY_SETTING" not in os.environ
     for page in ("", "/download"):
         assert "hf_typed_in_the_page" not in call(url + page)[1]
     assert json.loads(call(url + "/settings", {"name": "HF_TOKEN", "value": None}, **key)[1])["names"] == ["MY_SETTING"]
-    assert call(url + "/add", {"name": "small"}, **key)[0] == 200
+    assert add(url, "small", key)["state"] == "done"
     assert seen[1] == ("hf_from_the_environment", "yes")
 
 
@@ -390,12 +404,13 @@ def test_errors_never_show_a_typed_value(site, monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
     secret = "hf_" + "s3cret" * 6
 
-    def fail(name):
+    def fail(name, tell):
         raise OSError("x" * 390 + f" bad {os.environ['HF_TOKEN']}, set HF_TOKEN")
     server.load = fail
     call(url + "/settings", {"name": "HF_TOKEN", "value": secret}, **key)
-    status, answer = call(url + "/add", {"name": "small"}, **key)
-    assert status == 422 and "hf_" not in answer and "s3cret" not in answer
+    now = add(url, "small", key)
+    answer = json.dumps(now)
+    assert now["state"] == "failed" and now["token"] and "hf_" not in answer and "s3cret" not in answer
     assert "HF_TOKEN" not in os.environ
 
 
@@ -418,9 +433,9 @@ def test_settings_are_gone_after_stop(site):
 
 
 # ---- searching Hugging Face
-def hub_model(name, tags=(), gated=False, **kinds):
+def hub_model(name, tags=(), gated=False, type="llama", **kinds):
     from types import SimpleNamespace as N
-    return N(id=name, downloads=5, gated=gated, tags=list(tags), safetensors=N(parameters=kinds, total=sum(kinds.values())) if kinds else None)
+    return N(id=name, downloads=5, gated=gated, tags=list(tags), config=type and {"model_type": type}, safetensors=N(parameters=kinds, total=sum(kinds.values())) if kinds else None)
 
 
 def test_search(site, monkeypatch):
@@ -431,7 +446,8 @@ def test_search(site, monkeypatch):
 
     def models(self, **how):
         asked.append(how)
-        return iter([hub_model("a/small", BF16=1000), hub_model("a/packed", ["gguf"]), hub_model("a/huge", gated="manual", F32=10**6),
+        return iter([hub_model("a/small", BF16=1000), hub_model("a/packed", ["gguf"]), hub_model("a/new", type="not_in_transformers"),
+                     hub_model("a/bare", type=None), hub_model("a/eight", BF16=10, F8_E4M3=90), hub_model("a/huge", gated="manual", F32=10**6),
                      hub_model("a/unknown")] + [hub_model(f"b/{i}") for i in range(20)])
     monkeypatch.setattr(huggingface_hub.HfApi, "list_models", models)
     monkeypatch.setattr(_server, "_memory", lambda: 10**6)
@@ -454,3 +470,87 @@ def test_search_without_internet(site, monkeypatch):
     monkeypatch.setattr(huggingface_hub.HfApi, "list_models", fail)
     status, answer = call(site[1] + "/search", {"text": "qwen"}, **{"X-Layersmith": site[0].token})
     assert status == 502 and "type a full name" in answer
+
+
+# ---- progress while a model is added
+def test_steps_are_told_in_order(tmp_path):
+    from layersmith.view.compare import _load
+    llama().save_pretrained(tmp_path / "small")
+    told = []
+    _load(str(tmp_path / "small"), lambda *a: told.append(a))
+    steps = [t[0] for t in told]
+    assert steps == sorted(steps, key=["open", "read"].index) and set(steps) == {"open", "read"}
+    shares = [t[1] / t[2] for t in told if t[0] == "read"]
+    assert shares == sorted(shares) and shares[0] == 0 and shares[-1] == pytest.approx(1)
+
+
+def test_download_counts_bytes(monkeypatch):
+    import huggingface_hub
+    from types import SimpleNamespace as N
+    from layersmith.view import loading
+    from layersmith.view.loading import _fetch
+    file = lambda name, size, new=True: N(filename=name, file_size=size, will_download=new)
+    asked, told = [], []
+
+    def download(name, dry_run=False, allow_patterns=None, tqdm_class=None):
+        if dry_run:
+            return [file("model-00001-of-00002.safetensors", 100), file("model-00002-of-00002.safetensors", 50, False), file("pytorch_model.bin", 900),
+                    file("onnx/model.safetensors", 70)]
+        asked.extend(allow_patterns)
+        net, disk, files = (tqdm_class(total=0, unit=u, disable=True) for u in ("B", "B", "it"))
+        net.update(60), disk.update(10), files.update(1), disk.update(90), net.update(60)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    monkeypatch.setattr(loading, "_need", lambda name: None)
+    _fetch("some/model", lambda *a: told.append(a))
+    assert asked == ["model-00001-of-00002.safetensors"]
+    assert [t[1] for t in told] == [0, 60, 60, 100, 100, 100] and {(t[0], t[2]) for t in told} == {("download", 100)}
+
+
+def test_one_model_at_a_time_and_progress(site):
+    import threading
+    server, url = site
+    key, go, here = {"X-Layersmith": server.token}, threading.Event(), threading.Event()
+    item = server.data[0]
+
+    def slow(name, tell):
+        tell("download", 0, 1000)
+        time.sleep(0.2)
+        tell("download", 250, 1000)
+        here.set()
+        go.wait(20)
+        return item
+    server.load = slow
+    assert call(url + "/add", {"name": "a/b"}, **key)[0] == 202
+    assert here.wait(20)
+    server.job.began -= 100
+    server.job.recent[0] = (server.job.recent[0][0] - 5, 0)
+    now = json.loads(call(url + "/progress", {}, **key)[1])
+    assert (now["state"], now["step"], now["done"], now["total"]) == ("working", "download", 250, 1000)
+    assert now["seconds"] >= 100 and 30 < now["speed"] < 60 and now["left"] == pytest.approx(750 / now["speed"], abs=1.5)
+    status, answer = call(url + "/add", {"name": "c/d"}, **key)
+    assert status == 409 and "a/b is still loading" in answer
+    go.set()
+    for _ in range(200):
+        now = json.loads(call(url + "/progress", {}, **key)[1])
+        if now["state"] == "done":
+            break
+        time.sleep(0.02)
+    assert now["item"]["name"] == "first" and now["models"] == 2 and "left" not in now
+
+
+def test_missing_library_is_told_before_the_download(monkeypatch):
+    import huggingface_hub
+    from types import SimpleNamespace as N
+    from layersmith.view.loading import _fetch
+
+    def download(name, dry_run=False, **more):
+        assert dry_run, "downloaded too early"
+        return [N(filename="model.safetensors", file_size=100, will_download=True)]
+
+    def missing(config):
+        raise ImportError("\nThis model requires the timm library.")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name: None)
+    monkeypatch.setattr(tf.AutoModelForCausalLM, "from_config", missing)
+    with pytest.raises(ImportError, match="timm library. Nothing was downloaded yet"):
+        _fetch("some/model", lambda *a: None)

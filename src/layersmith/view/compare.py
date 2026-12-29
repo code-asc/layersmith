@@ -23,8 +23,8 @@ def _render(data, start, token=None):
     return _PAGE.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 
-def _load(name, label=None, progress=False):
-    return inspect_model(name, label, progress)
+def _load(name, tell=None, progress=False):
+    return inspect_model(name, None, progress, tell)
 
 
 def _in_notebook():

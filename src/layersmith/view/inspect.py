@@ -9,6 +9,8 @@ import torch.nn as nn
 from torch.overrides import TorchFunctionMode
 from tqdm.auto import tqdm
 
+from .loading import _download
+
 # ---------------------------------------------------------------- small helpers
 def _n(x):
     return f"{x:,}"
@@ -837,26 +839,14 @@ def _weigh(blocks, ends, cfg, tick):
     return out
 
 
-def _download(name):
-    from transformers import AutoModelForCausalLM
-    try:
-        return AutoModelForCausalLM.from_pretrained(name, dtype="auto")
-    except OSError as e:
-        if re.search(r"gated|private repo|\b40[13]\b|restricted", str(e), re.I):
-            raise OSError(f"{name} could not be opened. Check the spelling. If the model is gated or private, ask for access on "
-                          f"https://huggingface.co/{name}, then set the HF_TOKEN environment variable to your token "
-                          "(or run: hf auth login) and try again.") from e
-        raise
-
-
-def inspect_model(model, name=None, progress=False):
+def inspect_model(model, name=None, progress=False, _tell=None):
     """Read one model, loaded or by its Hugging Face name, into a plain dict that the page can draw.
 
     progress=True shows a bar while the model runs and its weights are checked.
     """
     if isinstance(model, str):
         name = name or model.rstrip("/").split("/")[-1]
-        model = _download(model)
+        model = _download(model, _tell)
     if not hasattr(model, "config") or not hasattr(model, "get_input_embeddings"):
         raise TypeError(f"{type(model).__name__} is not a Hugging Face language model. Give a loaded model or its name.")
     if any(p.is_meta for p in model.parameters()):
@@ -867,12 +857,22 @@ def inspect_model(model, name=None, progress=False):
     n = len(blocks)
     with tqdm(total=3 * n, desc=name, disable=not progress,
               bar_format="{desc}: {percentage:3.0f}%|{bar}| {elapsed}{postfix}") as bar:
+        read = 0
+
+        def step(k=1):
+            nonlocal read
+            read += k
+            bar.update(k)
+            if _tell:
+                _tell("read", min(read, 3 * n), 3 * n)
+        if _tell:
+            _tell("read", 0, 3 * n)
         bar.set_postfix_str("running on 4 tokens")
-        traced = _trace(model, blocks_name, blocks, cfg, bar.update)
+        traced = _trace(model, blocks_name, blocks, cfg, step)
         if traced[-1] is None:
             bar.set_postfix_str("checking the weights")
-            stats = _weigh(blocks, traced[2], cfg, bar.update)
-            seen, zeros, broken = _scan(model.parameters(), lambda share: bar.update(share * n))
+            stats = _weigh(blocks, traced[2], cfg, step)
+            seen, zeros, broken = _scan(model.parameters(), lambda share: step(share * n))
             bar.update(bar.total - bar.n)       # the shares may add up to a hair less
             bar.set_postfix_str("done")
     outside, inside, ends, parts, error = traced

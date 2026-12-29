@@ -314,3 +314,13 @@ def test_dbrx_wrapper_is_opened():
     assert outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
     assert fact(d, "How it is built", "K, V sharing")[0] == "GQA" and fact(d, "Sizes", "MLP inner size")[1] == 128
     assert d["blocks"][0]["attn"] > 0 and fact(d, "Work for one new token", "Multiply-adds in the layers")[1]
+
+
+def test_open_page_survives_a_reinstall(site, monkeypatch):
+    from pathlib import Path
+
+    def gone(*a, **k):
+        raise FileNotFoundError("the package was replaced")
+    monkeypatch.setattr(Path, "read_text", gone)
+    status, page = call(site[1])
+    assert status == 200 and 'id="brand"' in page

@@ -11,15 +11,15 @@ from .export import _export
 from .inspect import inspect_model
 from .server import serve
 
-_PAGE = Path(__file__).with_name("page.html")
+# read once, so a page that is open keeps working when the package is reinstalled
+_PAGE = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
 _PARTS = {"all": "all", "attention": "attn", "mlp": "mlp"}
 _PICTURES, _TABLES = (".png", ".svg", ".pdf"), (".json", ".csv", ".md")
 
 
 def _render(data, start, token=None):
     js = lambda x: json.dumps(x, ensure_ascii=False).replace("<", "\\u003c")
-    page = _PAGE.read_text(encoding="utf-8")
-    return page.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
+    return _PAGE.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 
 def _load(name, label=None):

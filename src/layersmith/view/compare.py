@@ -20,6 +20,7 @@ _PICTURES, _TABLES = (".png", ".svg", ".pdf"), (".json", ".csv", ".md")
 
 def _render(data, start, token=None):
     js = lambda x: json.dumps(x, ensure_ascii=False).replace("<", "\\u003c")
+    data = [{k: v for k, v in m.items() if k != "repo"} for m in data]        # full names stay out of pages that are shared
     return _PAGE.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 

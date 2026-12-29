@@ -634,3 +634,71 @@ def test_missing_library_is_told_before_the_download(monkeypatch):
     monkeypatch.setattr(tf.AutoModelForCausalLM, "from_config", missing)
     with pytest.raises(ImportError, match="timm library.*Nothing was downloaded yet"):
         _fetch("some/model", lambda *a: None)
+
+
+# ---- removing a model
+def fake_cache(folder, repo, size=5000):
+    """A folder laid out as Hugging Face does, so no test comes near the real one."""
+    top = folder / ("models--" + repo.replace("/", "--"))
+    for part in ("blobs", "refs", "snapshots/abc123"):
+        (top / part).mkdir(parents=True)
+    (top / "refs" / "main").write_text("abc123")
+    (top / "blobs" / "b1").write_bytes(b"x" * size)
+    (top / "snapshots" / "abc123" / "model.safetensors").symlink_to("../../blobs/b1")
+    return top
+
+
+def test_remove_keeps_the_files_unless_asked(site, monkeypatch, tmp_path):
+    from huggingface_hub import constants
+    server, url = site
+    key = {"X-Layersmith": server.token}
+    hub = tmp_path / "hub"
+    mine, other = fake_cache(hub, "a/mine"), fake_cache(hub, "a/mine-too")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hub))
+    first = server.data[0]
+    server.load = lambda name, tell: {**{k: v for k, v in first.items() if k != "key"}, "name": name, "repo": name}
+    ask = lambda path, **q: (lambda r: (r[0], json.loads(r[1])))(call(url + path, q, **key))
+    assert call(url + "/remove", {"key": first["key"]})[0] == 403
+    assert ask("/remove", key=first["key"])[0] == 409 and len(server.data) == 1          # the only one stays
+    one = add(url, "a/mine", key)["item"]
+    assert "repo" not in one and "a/mine-too" not in call(url)[1]
+    assert ask("/files", key=one["key"]) == (200, {"size": 5000, "repo": "a/mine"})
+    assert ask("/files", key=first["key"])[1]["size"] is None
+    assert ask("/remove", key=one["key"]) == (200, {"freed": 0}) and mine.exists() and len(server.data) == 1
+    assert ask("/remove", key=one["key"], files=True)[1]["gone"] and mine.exists()       # already off the page: nothing is deleted
+    two = add(url, "a/mine", key)["item"]
+    assert ask("/remove", key=two["key"], files="yes")[1] == {"freed": 0} and mine.exists()
+    three = add(url, "a/mine", key)["item"]
+    assert ask("/remove", key=three["key"], files=True) == (200, {"freed": 5000})
+    assert not mine.exists() and (other / "blobs" / "b1").exists() and [m["name"] for m in server.data] == ["first"]
+
+
+def test_files_are_not_deleted_while_a_model_loads(site, monkeypatch, tmp_path):
+    from huggingface_hub import constants
+    from types import SimpleNamespace as N
+    server, url = site
+    mine = fake_cache(tmp_path / "hub", "a/mine")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    server.data.append({**server.data[0], "key": "k2", "repo": "a/mine"})
+    server.job = N(state="working", name="c/d")
+    status, answer = call(url + "/remove", {"key": "k2", "files": True}, **{"X-Layersmith": server.token})
+    assert status == 409 and "still loading" in answer and mine.exists() and len(server.data) == 2
+
+
+def test_full_names_stay_out_of_saved_pages():
+    from layersmith.view.compare import _render
+    assert "secret-org" not in _render([{**inspect_model(llama(), "x"), "repo": "secret-org/x"}], {})
+
+
+def test_only_the_chosen_model_is_deleted_when_two_share_a_version(monkeypatch, tmp_path):
+    # distilgpt2 and distilbert/distilgpt2 are one repository under two names, so both folders have the same commit
+    from huggingface_hub import constants
+    from layersmith.view.server import _files
+    names = ["gpt", "org/gpt", "other/gpt"]
+    for chosen in names:
+        hub = tmp_path / chosen.replace("/", "-")
+        folders = {n: fake_cache(hub, n) for n in names}
+        monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hub))
+        _files(chosen)[1]()
+        assert [n for n in names if not folders[n].exists()] == [chosen]
+        assert all((folders[n] / "snapshots/abc123/model.safetensors").read_bytes() for n in names if n != chosen)

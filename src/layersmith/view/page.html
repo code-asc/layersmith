@@ -38,6 +38,8 @@ a.btn{text-decoration:none;color:inherit}
 #job li.on{color:var(--ink);font-weight:600}#job li small{display:block;font-weight:400;font-size:12.5px;color:var(--soft);font-variant-numeric:tabular-nums}
 #job .track,#mini .track{display:block;height:8px;border-radius:4px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;margin:6px 0 4px}#job .track i,#mini .track i{display:block;height:100%;width:0;background:var(--hi);border-radius:4px;transition:width .4s}
 #job .track.wait i,#mini .track.wait i{width:30%;animation:wait 1.4s ease-in-out infinite alternate}@keyframes wait{to{margin-left:70%}}@media(prefers-reduced-motion:reduce){#job .track.wait i,#mini .track.wait i{animation:none;width:100%;opacity:.4}#job .track i,#mini .track i{transition:none}}
+#chips .x{border:0;background:none;color:var(--soft);cursor:pointer;width:22px;height:22px;padding:0;border-radius:5px;font-size:16px;line-height:1;margin-left:-3px}#chips .x:hover{background:var(--hibg);color:var(--hi)}#chips .opt label{display:inline-flex;gap:7px;align-items:center;cursor:pointer}
+.bar>#drop{display:grid;gap:9px;justify-items:start;border:1px solid var(--hi);border-radius:9px;padding:12px 14px;background:var(--panel)}#drop p{margin:0;max-width:75ch;color:var(--soft)}#drop b{overflow-wrap:anywhere}#drop label{display:flex;gap:8px;align-items:baseline;cursor:pointer}#drop label small{display:block;color:var(--soft);font-size:12.5px}#drop .row{display:flex;gap:8px}#drop .bad{color:var(--hi)}#dropgo.del{border-color:var(--hi);background:var(--hi);color:var(--bg);font-weight:600}
 #mini{position:fixed;z-index:10;right:18px;bottom:18px;width:300px;max-width:calc(100vw - 36px);box-sizing:border-box;text-align:left;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 26px #0004;padding:9px 13px 11px;cursor:pointer}#mini:hover{background:var(--panel)}
 #mini span{display:flex;justify-content:space-between;gap:12px}#mini span b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#mini span i{font-style:normal;font-weight:600;font-variant-numeric:tabular-nums}#mini small{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:12.5px}#mini small u{color:var(--ink)}
 #job>p{margin:12px 0 0;color:var(--soft);font-size:12.5px}
@@ -152,6 +154,9 @@ paint();OS.addEventListener("change",paint);
   <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
   <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label></div>
  <div id="chips" role="group" aria-label="Models to show"></div>
+ <section id="drop" role="group" aria-label="Remove a model" hidden><b id="dropname"></b><p id="dropnote"></p>
+  <label id="dropfiles" hidden><input type="checkbox" id="dropdel"><span><span id="dropsize"></span><small>All your projects share these files. This cannot be undone, but you can download them again.</small></span></label>
+  <p class="bad" id="dropbad" role="alert" hidden></p><div class="row"><button class="btn" id="dropgo">Remove</button><button class="btn" id="dropno">Cancel</button></div></section>
 </div>
 <main id="main"></main>
 <div id="info" hidden></div><div id="tip" role="tooltip" hidden></div>
@@ -347,9 +352,13 @@ const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAtt
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
 sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes"].forEach(k=>id(k).onchange=draw);
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.dataset.v;draw();scrollTo(0,0)});
-function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));
- const l=$("label","opt"),c=$("input");c.type="checkbox";c.checked=true;c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);l.dataset.m=i;id("chips").append(l);
- const many=M.length>1;order.forEach(n=>drags(id("chips").querySelector(`[data-m="${n}"]`),n));id("chips").hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
+function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));chip(i);several()}
+function chip(i){const m=M[i],e=$("span","opt"),l=$("label"),c=$("input");c.type="checkbox";c.checked=vis[i];c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);e.append(l);
+ if(SERVER){const x=$("button","x","\u00d7");x.type="button";x.title="Remove this model";x.setAttribute("aria-label","Remove "+m.name);x.onclick=()=>leave(m);e.append(x)}e.dataset.m=i;id("chips").append(e)}
+function several(){const many=M.length>1;order.forEach(n=>drags(id("chips").querySelector(`[data-m="${n}"]`),n));id("chips").hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
+function drop(m){const i=M.indexOf(m),down=n=>n>i?n-1:n;if(i<0)return;const left=order.filter(n=>n!==i).map(down);[M,vis,blk,pick].forEach(l=>l.splice(i,1));base=base===i?left[0]:down(base);order.splice(0,order.length,...left);
+ if(!shown().length)vis[left[0]]=true;if(!vis[base])base=shown()[0];if(cur!=null)choose(cur);id("chips").replaceChildren();order.forEach(chip);several();bases();draw()}
+let leave=()=>{};
 if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hidden=false;
  const panel=on=>{id("set").hidden=!on;id("setbtn").setAttribute("aria-expanded",on)},tell=(t,bad)=>{const s=id("setsay");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t};
  let token=false;const settings=async(q,done)=>{try{const r=await fetch("/settings",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)}),d=await r.json();
@@ -386,6 +395,14 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
  box_.oninput=()=>{asked++;clearTimeout(wait);wait=setTimeout(search,250)};box_.onfocus=()=>{if(hits.hidden)search()};box_.onblur=()=>{clearTimeout(wait);asked++;opened(false)};
  box_.onkeydown=e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();if(hits.hidden)search();else mark(at<0&&e.key==="ArrowUp"?-1:at+(e.key==="ArrowDown"?1:-1))}
   else if(e.key==="Enter"&&at>=0&&!hits.hidden){e.preventDefault();take(list.children[at]._m)}else if(e.key==="Escape"&&!hits.hidden){e.preventDefault();clearTimeout(wait);asked++;opened(false)}};
+ // ---- remove a model, and its files only if asked
+ let going=null;const shut=()=>{const m=going;going=null;id("drop").hidden=true;const i=M.indexOf(m),e=i>=0&&id("chips").querySelector(`[data-m="${i}"] .x`);if(e)e.focus()},send=async(path,q)=>(await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)})).json();
+ const GONE="The local server did not answer. Is your notebook or terminal still running?",bad=t=>{id("dropbad").textContent=t;id("dropbad").hidden=!t},label=()=>{const d=id("dropdel").checked;id("dropgo").textContent=d?"Remove and delete the files":"Remove";id("dropgo").classList.toggle("del",d)};
+ leave=async m=>{going=m;bad("");id("dropname").textContent=`Remove ${m.name}?`;id("dropnote").textContent="It goes away from this page. Models in your notebook are not touched.";id("dropfiles").hidden=true;id("dropdel").checked=false;label();id("dropgo").disabled=false;id("drop").hidden=false;id("dropgo").focus();
+  try{const d=await send("/files",{key:m.key});if(going===m&&d.size){id("dropsize").textContent=`Also delete the downloaded files of ${d.repo} and free ${bytes(d.size)} on your disk`;id("dropfiles").hidden=false}}catch(x){bad(GONE)}};
+ id("dropdel").onchange=label;id("dropno").onclick=shut;id("drop").onkeydown=e=>{if(e.key==="Escape"){e.stopPropagation();shut()}};
+ id("dropgo").onclick=async()=>{const m=going;id("dropgo").disabled=true;bad("");try{const d=await send("/remove",{key:m.key,files:id("dropdel").checked});if(d.error){bad(d.error);id("dropgo").disabled=false;return}
+   id("drop").hidden=true;going=null;drop(m);say(m.name+(d.freed?` was removed, and ${bytes(d.freed)} is free again.`:" was removed."))}catch(x){bad(GONE);id("dropgo").disabled=false}};
  // ---- progress of the model that is being added
  const ask=async(path,q={})=>(await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)})).json(),addbtn=id("add").querySelector("button");
  const STEPS=[["download","Download"],["open","Load into memory"],["read","Run on 4 tokens and check the weights"]],clock=s=>s<60?s+" s":s<3600?Math.floor(s/60)+" min "+s%60+" s":Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";

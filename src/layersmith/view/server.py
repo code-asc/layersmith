@@ -1,4 +1,5 @@
 """A small web server on this computer only (127.0.0.1)."""
+import dataclasses
 import json
 import os
 import re
@@ -94,6 +95,26 @@ def _hide(text, values):
     return text
 
 
+def _keyed(item):
+    item.setdefault("key", secrets.token_hex(6))
+    return item
+
+
+def _files(repo):
+    """What Hugging Face's folder holds of a model: (size in bytes, a function that deletes it), or None."""
+    from huggingface_hub import CacheNotFound, constants, scan_cache_dir
+    try:
+        cache = scan_cache_dir(constants.HF_HUB_CACHE)
+    except CacheNotFound:
+        return None
+    for r in cache.repos:
+        if r.repo_type == "model" and r.repo_id == repo and r.revisions:
+            # Hugging Face finds what to delete by commit alone, and two names of one model share their commits: give it only this one
+            only = dataclasses.replace(cache, repos=frozenset({r}))
+            return r.size_on_disk, only.delete_revisions(*[v.commit_hash for v in r.revisions]).execute
+    return None
+
+
 class _Job:
     """One model being added. It runs on its own, so a page can be closed or reloaded while a large model downloads."""
 
@@ -113,7 +134,7 @@ class _Job:
         try:
             with _with(given):
                 self.item = s.load(self.name, self.tell)
-            s.data.append(self.item)
+            s.data.append(_keyed(self.item))
             state = "done"
         except Exception as e:
             why = _hide(str(e), given.values()).strip()       # hide before cutting, so half a token cannot be left
@@ -129,7 +150,7 @@ class _Job:
             if speed > 0:
                 out["speed"], out["left"] = round(speed), round((self.total - self.done) / speed)
         if self.state == "done":
-            out["item"] = self.item
+            out["item"] = {k: v for k, v in self.item.items() if k != "repo"}
         if self.state == "failed":
             out["error"], out["token"] = self.error, self.gated
         return out
@@ -176,6 +197,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._settings(raw, reply)
         if self.path == "/search":
             return self._find(raw, reply)
+        if self.path in ("/files", "/remove"):
+            return self._remove(raw, reply, self.path == "/remove")
         if self.path == "/progress":
             job = s.job
             return reply({**(job.status() if job else {"state": "none"}), "models": len(s.data)})
@@ -205,6 +228,37 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:           # offline, or Hugging Face did not answer
             reply({"error": "Could not reach Hugging Face to search. You can still type a full name, like Qwen/Qwen3-0.6B."}, 502)
 
+    def _remove(self, raw, reply, remove):
+        """/files says how much of a model is on disk. /remove takes it off the page and, only if asked, deletes those files."""
+        s = self.server
+        try:
+            ask = json.loads(raw)
+            key, delete = str(ask["key"]), ask.get("files") is True
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return reply({"error": "That could not be read. Try again."}, 400)
+        with s.lock:
+            item = next((m for m in s.data if m.get("key") == key), None)
+            if not item:
+                return reply({"gone": True, "size": None})
+            kept = _files(item["repo"]) if item.get("repo") and (delete or not remove) else None
+            if not remove:
+                return reply({"size": kept and kept[0], "repo": item.get("repo")})
+            if len(s.data) == 1:
+                return reply({"error": "This is the only model here. Add another one before you remove it."}, 409)
+            if delete and s.job and s.job.state == "working":
+                return reply({"error": f"{s.job.name} is still loading. Delete files when it is done."}, 409)
+            freed = 0
+            if delete and kept:
+                try:
+                    kept[1]()
+                except OSError as e:
+                    return reply({"error": f"The files could not be deleted. {e}"}, 500)
+                if _files(item["repo"]):
+                    return reply({"error": "Not all files could be deleted. A program may still be using them."}, 500)
+                freed = kept[0]
+            s.data[:] = [m for m in s.data if m is not item]
+        reply({"freed": freed})
+
     def _settings(self, raw, reply):
         """Keep, change or forget a variable. The answer only ever has names, never values."""
         s = self.server
@@ -227,6 +281,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def serve(data, start, render, load, port=None):
     """Start the server, or give the one on this port new models. Returns (server, address)."""
+    data = [_keyed(m) for m in data]
     old = _running.get(DEFAULT_PORT if port is None else port)
     if old:
         old.data, old.start, old.load = data, start, load

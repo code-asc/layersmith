@@ -3,6 +3,7 @@ import inspect
 import json
 import math
 import re
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -844,7 +845,9 @@ def inspect_model(model, name=None, progress=False, _tell=None):
 
     progress=True shows a bar while the model runs and its weights are checked.
     """
+    repo = {}
     if isinstance(model, str):
+        repo = {} if Path(model).exists() else {"repo": model}
         name = name or model.rstrip("/").split("/")[-1]
         model = _download(model, _tell)
     if not hasattr(model, "config") or not hasattr(model, "get_input_embeddings"):
@@ -1032,4 +1035,4 @@ def inspect_model(model, name=None, progress=False, _tell=None):
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name,
-            "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share]}
+            "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}

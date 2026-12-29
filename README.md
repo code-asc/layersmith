@@ -214,6 +214,14 @@ Install it and click **Add model** again. With `transformers` 5 you do not have 
 Models that layersmith cannot open are listed below the others when there is room, with the reason: GGUF and MLX files, 4-bit, 8-bit and
 other packed versions, add-ons (LoRA), models that do not write text, and kinds that your version of `transformers` does not know.
 
+### Remove a model
+
+*On localhost, with two or more models.* The box next to a name hides a model. The **×** removes it from the page. If you loaded it by
+name, you can tick a box to delete its downloaded files too, and you see how much space that frees. All your projects share those files, so
+layersmith never deletes them unless you tick the box.
+
+![Removing a model, with the choice to delete its files](docs/remove.png)
+
 ### Settings for this session
 
 *On localhost.* Click **Settings** to enter your `HF_TOKEN` when you did not set it before you started.

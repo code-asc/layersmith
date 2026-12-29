@@ -2,8 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>layersmith</title>
 <style>
-:root{--bg:#fff;--ink:#262626;--soft:#5c5c5c;--line:#8a8a8a;--panel:#f4f4f3;--hi:#c84a21;--hibg:#faece7;--box:#fff;--p0:#257de0;--p1:#00b894;--p2:#6a4ce2;--p3:#a3a39e;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#1c1c1b;--ink:#ececea;--soft:#b0b0ab;--line:#85857f;--panel:#262625;--hi:#ef8159;--hibg:#43271d;--box:#1c1c1b;--p0:#338ced;--p1:#00a888;--p2:#9887ef;--p3:#72726d}}
+:root{--bg:#fff;--ink:#262626;--soft:#5c5c5c;--line:#8a8a8a;--panel:#f4f4f3;--hi:#c84a21;--hibg:#faece7;--box:#fff;--p0:#257de0;--p1:#00b894;--p2:#6a4ce2;--p3:#a3a39e;color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1c1c1b;--ink:#ececea;--soft:#b0b0ab;--line:#85857f;--panel:#262625;--hi:#ef8159;--hibg:#43271d;--box:#1c1c1b;--p0:#338ced;--p1:#00a888;--p2:#9887ef;--p3:#72726d}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
 .bar{position:sticky;top:0;z-index:6;background:var(--bg);border-bottom:1px solid color-mix(in srgb,var(--line) 45%,transparent);padding:12px 16px;display:grid;gap:10px}
@@ -16,7 +16,7 @@ button{font:inherit;color:inherit}
 .btn{border:1px solid var(--line);background:none;border-radius:7px;padding:6px 12px;cursor:pointer}
 a.btn{text-decoration:none;color:inherit}
 #add{display:inline-flex;gap:6px}#add input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:210px;max-width:60vw}
-#say{margin:0}#say.bad{color:var(--hi)}
+.opt[draggable=true]{cursor:grab}#say{margin:0}#say.bad{color:var(--hi)}
 .btn:disabled{opacity:.4;cursor:default}
 select{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:6px;padding:4px 7px;max-width:100%}
 .opt{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
@@ -75,14 +75,38 @@ td.hi{background:var(--hibg)}td small{display:block;color:var(--hi);font-size:12
 #info .btn{padding:3px 10px}
 #info .cols{display:grid;gap:4px 26px}#info .cols>div{min-width:0}
 #info code{font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere;display:block;margin-top:2px}#info small{color:var(--soft);font-size:12.5px;display:block}
+#theme{margin-left:auto}
+@media (max-width:600px){.bar{position:static}.bar .seg{flex-wrap:wrap}.bar .seg button{border:0;padding:6px 9px}#theme{margin-left:0}}
+.head{display:flex;align-items:center;justify-content:center;gap:2px;width:100%}
+.move{flex:none;width:24px;height:24px;border:0;padding:0;background:none;color:var(--soft);cursor:pointer;border-radius:5px}.move:hover{background:var(--panel);color:var(--ink)}.move:disabled{opacity:.25;cursor:default}
+[draggable=true]{cursor:grab}.drag{opacity:.4}.over{box-shadow:0 0 0 2px var(--hi);border-radius:7px}
+.meas{overflow-x:auto;display:grid;column-gap:26px;row-gap:4px;margin-bottom:8px}.meas>div{min-width:0}
+.wrap>p.why{margin:-4px 0 10px}
+.plot{display:flex;align-items:flex-end;gap:2px;height:84px;border-bottom:1px solid var(--line);margin-top:4px}
+.plot button{flex:1 1 0;min-width:0;max-width:24px;height:100%;border:0;padding:0;background:none;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-end;gap:2px}
+.plot button:hover,.plot button:focus-visible{background:color-mix(in srgb,var(--line) 25%,transparent)}
+.plot i{display:block;background:var(--p0);flex:none}.plot i:first-child{border-radius:3px 3px 0 0}
+.peak{color:var(--soft);font-size:12.5px;font-variant-numeric:tabular-nums}
+.keys{display:flex;flex-wrap:wrap;gap:2px 18px;color:var(--soft);font-size:12.5px;margin:0 0 6px}.keys i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.est{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:4px}.est label{display:inline-flex;gap:7px;align-items:center}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:6px;padding:5px 9px;font-size:12.5px;white-space:pre-line;max-width:260px}
+details{margin-top:18px}summary{cursor:pointer}.scroll{overflow-x:auto}
 [hidden]{display:none!important}
-</style></head><body>
+</style>
+<script>
+const START=__START__,OS=matchMedia("(prefers-color-scheme:dark)");
+let theme=START.theme||"auto";
+if(theme==="auto")try{theme=localStorage.getItem("layersmith-theme")||"auto"}catch(e){}
+const paint=()=>{document.documentElement.dataset.theme=theme==="auto"?(OS.matches?"dark":"light"):theme};
+paint();OS.addEventListener("change",paint);
+</script></head><body>
 <div class="bar">
  <div><div class="seg" role="group" aria-label="What to show" id="seg">
-  <button data-v="all">Whole model</button><button data-v="attn">Attention</button><button data-v="mlp">MLP</button><button data-v="diff">Differences</button><button data-v="stats">Stats</button></div>
+  <button data-v="all">Whole model</button><button data-v="attn">Attention</button><button data-v="mlp">MLP</button><button data-v="diff">Differences</button><button data-v="blocks">Blocks</button><button data-v="stats">Stats</button></div>
   <button class="btn" id="save" hidden>Save picture</button>
   <a class="btn" id="page" href="/download" hidden>Save page</a>
-  <form id="add" hidden><input id="addname" type="text" placeholder="Qwen/Qwen3-0.6B" aria-label="Hugging Face model name" autocomplete="off" spellcheck="false" required><button class="btn">Add model</button></form></div>
+  <form id="add" hidden><input id="addname" type="text" placeholder="Qwen/Qwen3-0.6B" aria-label="Hugging Face model name" autocomplete="off" spellcheck="false" required><button class="btn">Add model</button></form>
+  <div class="seg" role="group" aria-label="Colours" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div></div>
  <p id="say" role="status" hidden></p>
  <div><span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
   <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
@@ -90,9 +114,9 @@ td.hi{background:var(--hibg)}td small{display:block;color:var(--hi);font-size:12
  <div id="chips" role="group" aria-label="Models to show"></div>
 </div>
 <main id="main"></main>
-<div id="info" hidden></div>
+<div id="info" hidden></div><div id="tip" role="tooltip" hidden></div>
 <script>
-const M=__DATA__,START=__START__,SERVER=__SERVER__;
+const M=__DATA__,SERVER=__SERVER__;
 const WHAT={
 "embed":"Looks up one row of numbers for each token.","pos":"Adds a learned row for position 0, 1, 2 and so on, so the model knows the order of the tokens.",
 "proj":"Changes the size of the token vectors.","norm":"Brings each token's numbers back to a steady size.",
@@ -116,7 +140,17 @@ const WHAT={
 const PARTS=["Embedding and lm_head","Attention","MLP","Norms and other"];
 let view=START.view,base=0,pick=[],blk=[],vis=[],cur=null,rows=[];
 const $=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},id=x=>document.getElementById(x);
-const main=id("main"),info=id("info"),shown=()=>M.map((_,i)=>i).filter(i=>vis[i]);
+const main=id("main"),info=id("info"),order=[],shown=()=>order.filter(i=>vis[i]);
+// put model i where model j is; the others close up around it
+let held=null;
+function move(i,j){if(i==null||i===j)return;const to=order.indexOf(j);order.splice(order.indexOf(i),1);order.splice(to,0,i);
+ order.forEach(n=>id("chips").append(id("chips").querySelector(`[data-m="${n}"]`)));bases();draw()}
+function drags(e,i){e.draggable=M.length>1;e.title=M.length>1?"Drag to move this model":"";
+ e.ondragstart=x=>{held=i;x.dataTransfer.effectAllowed="move";x.dataTransfer.setData("text/plain",M[i].name);e.classList.add("drag")};
+ e.ondragend=()=>{held=null;document.querySelectorAll(".drag,.over").forEach(x=>x.classList.remove("drag","over"))};
+ drops(e,i)}
+function drops(e,i,mark=e){e.ondragover=x=>{if(held==null)return;x.preventDefault();if(held!==i)mark.classList.add("over")};e.ondragleave=()=>mark.classList.remove("over");
+ e.ondrop=x=>{if(held==null)return;x.preventDefault();const n=held;held=null;move(n,i)}}
 // two models of the same class (say, before and after pruning) are compared on sizes too
 const text=d=>d.pair?d.pair.map(x=>x?x.title+x.sub:"").join():(d.title||d.label||d.op)+(d.sub||"");
 const same=(a,b,i,j)=>!!a&&!!b&&a.kind===b.kind&&(M[i].cls!==M[j].cls||text(a)===text(b));
@@ -149,7 +183,10 @@ function drawing(){
  const V=shown(),b=V.indexOf(base),grid=$("div","grid");grid.id="grid";main.append(grid);
  grid.style.gridTemplateColumns=`repeat(${V.length},minmax(215px,1fr))`;
  const put=(e,c,r,r2)=>{e.style.gridColumn=c+1;e.style.gridRow=r2?`${r}/${r2}`:r;grid.append(e)};let row=1;
- V.forEach((i,c)=>{const e=$("div","cell");e.append($("div","name",M[i].name),$("div","cls",M[i].cls),$("div","gap"));put(e,c,row)});row++;
+ V.forEach((i,c)=>{const e=$("div","cell"),h=$("div","head"),name=$("div","name",M[i].name);
+  const go=(t,l,to)=>{const b=$("button","move",t);b.setAttribute("aria-label",`Move ${M[i].name} ${l}`);b.disabled=to==null;b.onclick=()=>{move(i,to);const [x,y]=main.querySelectorAll(".head")[shown().indexOf(i)].querySelectorAll(".move");(l==="left"?x.disabled?y:x:y.disabled?x:y).focus()};return b};
+  if(V.length>1)h.append(go("←","left",V[c-1]),name,go("→","right",V[c+1]));else h.append(name);
+  drags(e,i);e.append(h,$("div","cls",M[i].cls),$("div","gap"));put(e,c,row)});row++;
  let R=plan(V);
  if(id("only").checked)R=R.filter(r=>r.cells[0]&&r.cells[0].label||!r.cells.every((d,c)=>same(d,r.cells[0],V[c],V[0])));
  if(view!=="all")R=R.filter(r=>r.sec===view);
@@ -207,25 +244,67 @@ function stats(){
  w.append($("h2","","Where the weights are"));const g=$("div","share");
  V.forEach(i=>{const m=M[i],T=m.share.reduce((a,x)=>a+x,0),t=$("div","track"),n=$("div","nums");
   m.share.forEach((x,j)=>{if(!x)return;const p=x/T*100,d=$("div");d.style.cssText=`flex:${x} 1 0;background:var(--p${j})`;const l=`${PARTS[j]} ${p<1?"<1":Math.round(p)}%`;d.title=`${l}, ${m.shareText[j]} weights`;t.append(d);
-   const s=$("span"),k=$("i");k.style.background=`var(--p${j})`;s.append(k,`${l} (${m.shareText[j]})`);n.append(s)});g.append($("div","",m.name),t,n)});w.append(g)}
+   const s=$("span"),k=$("i");k.style.background=`var(--p${j})`;s.append(k,`${l} (${m.shareText[j]})`);n.append(s)});g.append($("div","",m.name),t,n)});w.append(g);estimate(w)}
+// ---- one small chart per model for every measure, all models on the same scale
+const tip=id("tip"),big=x=>x>=1e9?(x/1e9).toFixed(2)+"B":x>=1e6?(x/1e6).toFixed(2)+"M":x>=1e3?(x/1e3).toFixed(1)+"K":String(Math.round(x));
+const pct=x=>x===0?"0%":x<.001?"under 0.1%":(x*100).toFixed(1)+"%",small=x=>String(+x.toPrecision(3));
+const hint=(e,t)=>{const show=()=>{tip.textContent=t;tip.hidden=false;const r=e.getBoundingClientRect(),w=tip.offsetWidth;tip.style.left=Math.max(4,Math.min(innerWidth-w-4,r.left+r.width/2-w/2))+"px";tip.style.top=Math.max(4,r.top-tip.offsetHeight-5)+"px"},hide=()=>{tip.hidden=true};
+ e.onmouseenter=e.onfocus=show;e.onmouseleave=e.onblur=hide};
+const MEASURES=[
+ {t:"Weights in each block",w:"A lower bar is a block that was made smaller, or built differently.",f:big,v:b=>b.attn+b.mlp+b.other,parts:b=>[[b.other,"var(--p3)"],[b.mlp,"var(--p2)"],[b.attn,"var(--p1)"]]},
+ {t:"How far each block moves a token",w:"The size of what the block adds, next to the size of the token coming in. Measured on 4 fixed test tokens, so read it as a hint. A block near 0 did almost nothing to them.",f:small,v:b=>b.move},
+ {t:"Usual size of a weight",w:"The root mean square of the weight matrices. A block that stands out was trained, scaled or damaged differently.",f:small,v:b=>b.rms},
+ {t:"Weights that are exactly zero",w:"Shows pruning that sets weights to zero but leaves the sizes as they are.",f:pct,v:b=>b.zeros,none:"No block has a noticeable share of zero weights."}];
+function perBlock(){
+ const w=$("div","wrap"),V=shown();main.append(w);
+ for(const q of MEASURES){
+  w.append($("h2","",q.t),$("p","why",q.w));
+  const top=Math.max(0,...V.flatMap(i=>M[i].blocks.map(b=>q.v(b)??0)));
+  if(q.none?top<.0005:!top){w.append($("p","",q.none||"These models have no numbers for this."));continue}
+  if(q.parts){const k=$("div","keys");[["Attention","--p1"],["MLP","--p2"],["Norms and other","--p3"]].forEach(([n,c])=>{const s=$("span"),x=$("i");x.style.background=`var(${c})`;s.append(x,n);k.append(s)});w.append(k)}
+  const g=$("div","meas");g.style.gridTemplateColumns=`repeat(${V.length},minmax(170px,1fr))`;w.append(g);
+  V.forEach(i=>{const c=$("div"),p=$("div","plot"),B=M[i].blocks,vals=B.map(q.v),hi=Math.max(...vals.map(x=>x??0)),at=vals.indexOf(hi),even=vals.every(x=>x===hi);
+   c.append($("div","",M[i].name));
+   B.forEach((b,n)=>{const v=vals[n],e=$("button"),t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q.parts?`\nAttention ${q.f(b.attn)}, MLP ${q.f(b.mlp)}, other ${q.f(b.other)}`:"");
+    e.setAttribute("aria-label",`${M[i].name}, ${t.replace("\n",". ")}. Show this block.`);hint(e,t);
+    (q.parts?q.parts(b):[[v,"var(--p0)"]]).forEach(([x,col])=>{if(!x||x/top<.004&&q.parts)return;const s=$("i");s.style.cssText=`height:${Math.max(x/top*78,1)}px;background:${col}`;e.append(s)});
+    e.onclick=()=>{blk[i]=n;pick[i]=M[i].groups.findIndex(x=>x.idx.includes(n));view="all";draw();scrollTo(0,0)};p.append(e)});
+   c.append(p,$("div","peak",even?`${q.f(hi)} in all ${B.length} blocks`:`Highest: ${q.f(hi)} in block ${at}`));g.append(c)})}
+ const d=$("details"),s=$("div","scroll"),t=$("table"),h=t.createTHead().insertRow(),b=t.createTBody();d.append($("summary","","Show these numbers as a table"),s);s.append(t);
+ ["Model","Block","Attention","MLP","Other","Moves a token","Weight size","Zero"].forEach(x=>h.append($("th","",x)));
+ const or=(f,x)=>x==null?"–":f(x);
+ V.forEach(i=>M[i].blocks.forEach((x,n)=>{const r=b.insertRow();[M[i].name,n,big(x.attn),big(x.mlp),big(x.other),or(small,x.move),or(small,x.rms),or(pct,x.zeros)].forEach(v=>r.append($("td","",v)))}));w.append(d)}
+// ---- how much memory it takes to run, for a length and batch you pick
+const est={tokens:8000,batch:1,bits:16},bytes=x=>x>=1e9?(x/1e9).toFixed(1)+" GB":x>=1e6?(x/1e6).toFixed(0)+" MB":(x/1e3).toFixed(0)+" KB";
+function estimate(w){
+ w.append($("h2","","Memory to run it"),$("p","why","Weights plus the KV cache in 16-bit. Real use is somewhat higher, because the program needs working space too."));
+ const c=$("div","est"),out=$("div","share");w.append(c,out);
+ const choice=(l,k,o)=>{const a=$("label","",l+" "),s=$("select");o.forEach(([v,t])=>s.append(new Option(t,v,false,v===est[k])));s.onchange=()=>{est[k]=+s.value;show()};a.append(s);c.append(a)};
+ choice("Tokens","tokens",[1000,4000,8000,32000,128000].map(x=>[x,x.toLocaleString("en")]));choice("Texts at once","batch",[1,4,16,64].map(x=>[x,x]));choice("Weights in","bits",[[32,"32-bit"],[16,"16-bit"],[8,"8-bit"],[4,"4-bit"]]);
+ const show=()=>{out.replaceChildren();const R=shown().map(i=>{const m=M[i].memory;return{i,m,w:m.weights*est.bits/8,k:m.kv.reduce((a,[n,win])=>a+n*Math.min(est.tokens,win||1/0),0)*2*est.batch,part:m.kv.filter(x=>x[0]).length}}),top=Math.max(...R.map(r=>r.w+r.k));
+  R.forEach(({i,m,w,k,part})=>{const t=$("div","track"),n=$("div","nums");[["Weights",w,"--p0"],["KV cache",k,"--p1"]].forEach(([l,x,col])=>{const s=$("span"),q=$("i");q.style.background=`var(${col})`;s.append(q,l+" "+(!x?"none found":bytes(x)+(l!=="Weights"&&part<m.kv.length?` in ${part} of ${m.kv.length} blocks`:"")));n.append(s);
+    if(x){const d=$("div");d.style.cssText=`width:${x/top*100}%;background:var(${col})`;hint(d,`${l} ${bytes(x)}`);t.append(d)}});
+   if(k)n.append($("span","","Together "+bytes(w+k)));if(m.longest&&m.longest<est.tokens)n.append($("span","",`Made for at most ${m.longest.toLocaleString("en")} tokens`));
+   out.append($("div","",M[i].name),t,n)})};show()}
 function draw(){main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
- const d=view!=="diff"&&view!=="stats";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;
- view==="diff"?diffs():view==="stats"?stats():drawing()}
+ const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;
+ view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
- g.querySelectorAll(".step").forEach(x=>x.remove());
+ g.querySelectorAll(".step,.move").forEach(x=>x.remove());
  const d=$("div");d.setAttribute("xmlns","http://www.w3.org/1999/xhtml");d.style.cssText=`padding:20px;width:${W}px;font:14px/1.35 system-ui,sans-serif;color:var(--ink);background:var(--bg);`+["bg","ink","soft","line","panel","hi","hibg","box"].map(v=>`--${v}:${cs.getPropertyValue("--"+v)}`).join(";");
- const st=$("style","",document.querySelector("style").textContent.replace(/@media[^{]*\{:root\{[^}]*\}\}/,""));d.append(st,g);
+ const st=$("style","",document.querySelector("style").textContent);d.append(st,g);
  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(d)}</foreignObject></svg>`;
  const give=(u,n)=>{const a=$("a");a.href=u;a.download=n;a.click()},url="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
  try{const im=new Image();im.src=url;await im.decode();const c=$("canvas");c.width=W*2;c.height=H*2;const x=c.getContext("2d");x.scale(2,2);x.drawImage(im,0,0);give(c.toDataURL("image/png"),"models.png")}catch(e){give(url,"models.svg")}}
 id("save").onclick=save;
+const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.t===theme);b.onclick=()=>{theme=b.dataset.t;try{localStorage.setItem("layersmith-theme",theme)}catch(e){}paint();themes()}});themes();
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
 sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes"].forEach(k=>id(k).onchange=draw);
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.dataset.v;draw();scrollTo(0,0)});
-function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));
- const l=$("label","opt"),c=$("input");c.type="checkbox";c.checked=true;c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);id("chips").append(l);
- const many=M.length>1;id("chips").hidden=id("hi").parentElement.hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
+function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));
+ const l=$("label","opt"),c=$("input");c.type="checkbox";c.checked=true;c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);l.dataset.m=i;id("chips").append(l);
+ const many=M.length>1;order.forEach(n=>drags(id("chips").querySelector(`[data-m="${n}"]`),n));id("chips").hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
 if(SERVER){id("add").hidden=id("page").hidden=false;
  id("add").onsubmit=async e=>{e.preventDefault();const f=id("addname"),b=e.target.querySelector("button"),say=(t,bad)=>{const s=id("say");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t},name=f.value.trim();
   b.disabled=true;say(`Loading ${name}. The first time it also has to download, which can take a while.`);

@@ -144,3 +144,173 @@ def test_busy_port_is_explained(site):
     with pytest.raises(OSError, match="already in use"):
         _server.serve([], {}, None, None, port)
     _server._running[server.key] = server
+
+
+# ---- designs and weights that used to be read wrongly
+def test_class_names_do_not_mislead():
+    d = inspect_model(build(tf.GptOssConfig(**BASE, num_key_value_heads=2, head_dim=16, num_local_experts=4, num_experts_per_tok=2)))
+    assert outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]           # "GptOssMLP" contains "ssm"
+    assert steps(d, "mlp") == ["label", "input", "router", "experts"]
+
+
+@pytest.mark.parametrize("value", [0.0, float("nan")])
+@pytest.mark.parametrize("part", ["self_attn.o_proj", "mlp.down_proj"])
+def test_dead_or_broken_weights_keep_the_order(part, value):
+    m = llama()
+    m.model.layers[1].get_submodule(part).weight.data.fill_(value)
+    d = inspect_model(m)
+    assert len(d["groups"]) == 1
+    assert d["groups"][0]["rows"][2]["d"]["sub"] == "add to token"
+    json.dumps(d, allow_nan=False)
+
+
+def test_small_vocabulary():
+    assert inspect_model(llama(vocab_size=10))["n"] == 3
+
+
+def fact(data, section, label):
+    return next(tuple(r[1:]) for r in data["facts"][section] if r[0] == label)
+
+
+def test_alibi_and_window_are_reported():
+    mpt = inspect_model(build(tf.MptConfig(vocab_size=500, d_model=64, n_heads=4, n_layers=2)))
+    assert fact(mpt, "How it is built", "Position")[0] == "ALiBi"
+    mistral = inspect_model(build(tf.MistralConfig(**BASE, num_key_value_heads=2, sliding_window=64)))
+    assert fact(mistral, "How it is built", "Attention reach")[0] == "last 64 tokens"
+
+
+def test_not_a_language_model():
+    with pytest.raises(TypeError, match="not a Hugging Face language model"):
+        inspect_model(torch.nn.Linear(2, 2))
+    with pytest.raises(ValueError, match="meta device"):
+        inspect_model(llama().to("meta"))
+
+
+# ---- numbers
+def test_block_numbers():
+    m = llama()
+    m.model.layers[2].mlp.up_proj.weight.data[:64] = 0
+    d = inspect_model(m)
+    b = d["blocks"]
+    assert [x["attn"] + x["mlp"] + x["other"] for x in b] == [sum(p.numel() for p in l.parameters()) for l in m.model.layers]
+    assert b[0]["zeros"] == 0 and b[2]["zeros"] == pytest.approx(64 * 64 / sum(p.numel() for p in m.model.layers[2].parameters()))
+    assert all(x["move"] > 0 and x["rms"] > 0 for x in b)
+
+
+def test_work_for_one_token():
+    # attention 64·64·2 + 64·32·2, MLP 3·64·128, three blocks, and the head
+    d = inspect_model(llama())
+    assert fact(d, "Work for one new token", "Multiply-adds in the layers")[1] == 3 * (12288 + 24576) + 64 * 500
+    assert fact(d, "Work for one new token", "Multiply-adds in attention scores, 1,000 tokens")[1] == 3 * 2 * 64 * 1000
+
+
+def test_only_the_chosen_experts_count_as_work():
+    config = tf.MixtralConfig(**BASE, num_key_value_heads=2, num_local_experts=4, num_experts_per_tok=1)
+    work = fact(inspect_model(build(config)), "Work for one new token", "Multiply-adds in the layers")[1]
+    assert work == 3 * (12288 + 24576 + 64 * 4) + 64 * 500
+
+
+def test_nan_is_reported():
+    m = llama()
+    m.model.layers[0].mlp.up_proj.weight.data[0, :3] = float("nan")
+    assert fact(inspect_model(m), "Weight check", "NaN or infinite weights") == ("3", 3)
+
+
+# ---- files, colours, names
+def test_tables(tmp_path):
+    models = {"A|1": llama(), "B": llama(num_hidden_layers=2)}
+    for ending in ("json", "csv", "md"):
+        compare(models, save=tmp_path / "new" / f"x.{ending}")
+    read = lambda e: (tmp_path / "new" / f"x.{e}").read_text(encoding="utf-8")
+    got = json.loads(read("json"))["models"]
+    assert [m["stats"]["Sizes"]["Blocks"]["value"] for m in got] == [3, 2] and len(got[0]["blocks"]) == 3
+    assert "Sizes,Blocks,3,2" in read("csv").splitlines()
+    assert "| Blocks | 3 | 2 |" in read("md") and "A\\|1" in read("md")
+
+
+def test_dark_picture():
+    from layersmith.view.picture import _figure
+    data = [inspect_model(llama())]
+    assert _figure(data).get_facecolor()[0] == 1 and _figure(data, theme="dark").get_facecolor()[0] < 0.2
+    with pytest.raises(ValueError, match="theme"):
+        compare(llama(), theme="blue")
+
+
+def test_names_cannot_break_the_page(tmp_path):
+    compare({"<!--<script>": llama(), " ": llama()}, save=tmp_path / "x.html")
+    assert "<!--<script>" not in (tmp_path / "x.html").read_text(encoding="utf-8")
+    compare({" ": llama()}, save=tmp_path / "x.png")
+
+
+def test_gated_model_mentions_the_token(monkeypatch):
+    def refuse(*a, **k):
+        raise OSError("You are trying to access a gated repo.")
+    monkeypatch.setattr(tf.AutoModelForCausalLM, "from_pretrained", refuse)
+    with pytest.raises(OSError, match="HF_TOKEN"):
+        inspect_model("some/model")
+
+
+def test_command_line(tmp_path, monkeypatch, capsys):
+    from layersmith.__main__ import main
+    llama().save_pretrained(tmp_path / "small")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["layersmith", "small", "--part", "mlp", "--block", "1", "--save", "x.md"])
+    main()
+    assert "| Blocks | 3 |" in (tmp_path / "x.md").read_text(encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["layersmith", "small", "--port", "9", "--save", "x.md"])
+    with pytest.raises(SystemExit):
+        main()
+
+
+# ---- what each block sees and keeps
+SMALL = dict(num_key_value_heads=2, head_dim=16)
+DEEPSEEK = dict(n_routed_experts=4, num_experts_per_tok=2, moe_intermediate_size=32, n_shared_experts=1, first_k_dense_replace=1, n_group=1,
+                topk_group=1, kv_lora_rank=16, q_lora_rank=16, qk_rope_head_dim=8, qk_nope_head_dim=8, v_head_dim=24, num_key_value_heads=4)
+NEO = dict(vocab_size=500, hidden_size=64, num_layers=2, num_heads=4, attention_types=[[["global", "local"], 1]], window_size=32)
+
+
+@pytest.mark.parametrize("config", [
+    lambda: tf.LlamaConfig(**BASE, num_key_value_heads=2), lambda: tf.Gemma3TextConfig(**BASE, **SMALL),
+    lambda: tf.DeepseekV3Config(**BASE, **DEEPSEEK), lambda: tf.DeepseekV2Config(**BASE, **DEEPSEEK), lambda: tf.GPTNeoConfig(**NEO)])
+def test_kv_cache_is_the_size_transformers_keeps(config):
+    m = build(config()).eval()
+    with torch.no_grad():
+        kept = m(input_ids=torch.tensor([[1, 2, 3, 4]]), use_cache=True).past_key_values
+    real = sum(l.keys.numel() + l.values.numel() for l in kept.layers)
+    assert sum(k for k, _ in inspect_model(m)["memory"]["kv"]) * 4 == real
+
+
+def reach(model):
+    return fact(inspect_model(model), "How it is built", "Attention reach")[0]
+
+
+def test_reach_of_mixed_blocks():
+    assert reach(build(tf.GPTNeoConfig(**NEO))) == "1 block sees last 32, 1 block sees all"
+    mixed = build(tf.RecurrentGemmaConfig(**BASE, lru_width=64, attention_window_size=32))
+    assert reach(mixed) == "1 block sees last 32, 2 blocks have no known attention"
+    assert fact(inspect_model(mixed), "Memory", "KV cache for 1,000 tokens, 16-bit")[0].endswith("in 1 of 3 blocks")
+
+
+def test_reach_after_deleting_a_block_is_what_really_runs():
+    kinds = ["sliding_attention", "full_attention", "full_attention"]
+    m = build(tf.Gemma3TextConfig(**BASE, **SMALL, sliding_window=4, layer_types=kinds)).eval()
+    del m.model.layers[0]
+    assert reach(m) == "1 block sees last 4, 1 block sees all"
+    # the block now in place 0 was a full one, but transformers gives it the short mask of that place
+    del m.model.layers[1]
+    ids = torch.arange(1, 13)[None]
+    other = ids.clone()
+    other[0, 0] = 99
+    with torch.no_grad():
+        assert torch.allclose(m(input_ids=ids).logits[0, -1], m(input_ids=other).logits[0, -1])
+
+
+def test_dbrx_wrapper_is_opened():
+    from transformers.models.dbrx.configuration_dbrx import DbrxAttentionConfig, DbrxFFNConfig
+    attention = DbrxAttentionConfig(kv_n_heads=2, clip_qkv=8)
+    attention.rope_theta = 1e4
+    d = inspect_model(build(tf.DbrxConfig(vocab_size=500, d_model=64, n_heads=4, n_layers=2, attn_config=attention,
+                                          ffn_config=DbrxFFNConfig(ffn_hidden_size=128, moe_num_experts=4, moe_top_k=2))))
+    assert outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
+    assert fact(d, "How it is built", "K, V sharing")[0] == "GQA" and fact(d, "Sizes", "MLP inner size")[1] == 128
+    assert d["blocks"][0]["attn"] > 0 and fact(d, "Work for one new token", "Multiply-adds in the layers")[1]

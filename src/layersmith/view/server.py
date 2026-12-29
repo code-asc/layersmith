@@ -29,20 +29,20 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        s = self.server
+        s, path = self.server, self.path.split("?")[0]
         if not self._local():
             self._send("Open this page as http://127.0.0.1", status=403)
-        elif self.path == "/":
+        elif path == "/":
             self._send(s.render(s.data, s.start, s.token), X_Frame_Options="DENY")
-        elif self.path == "/download":
+        elif path == "/download":
             self._send(s.render(s.data, s.start, None), Content_Disposition='attachment; filename="layersmith.html"')
         else:
             self._send("Not found", status=404)
 
     def do_POST(self):
         s = self.server
-        size = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(min(size, 10_000))
+        size = self.headers.get("Content-Length") or "0"
+        raw = self.rfile.read(min(int(size), 10_000) if size.isdecimal() else 0)
         reply = lambda d, status=200: self._send(json.dumps(d, ensure_ascii=False), "application/json", status)
         if not self._local() or not secrets.compare_digest(self.headers.get("X-Layersmith", ""), s.token):
             return reply({"error": "This page is out of date. Reload it and try again."}, 403)

@@ -82,8 +82,16 @@ def _copy(x):
 
 
 def _is(a, b):
-    """The very same numbers?"""
-    return a is not None and b is not None and a.shape == b.shape and torch.equal(a, b)
+    """The very same numbers? NaN counts as equal to NaN."""
+    return a is not None and b is not None and a.shape == b.shape and torch.equal(torch.nan_to_num(a), torch.nan_to_num(b))
+
+
+def _finite(x):
+    return x is not None and bool(torch.isfinite(x).all())
+
+
+def _same_memory(a, b):
+    return a is not None and b is not None and a.device == b.device and a.shape == b.shape and a.data_ptr() == b.data_ptr()
 
 
 def _factor(total, before, added):
@@ -172,7 +180,7 @@ class _Watch(TorchFunctionMode):
         named.update(named.pop("kwargs", {}) or {})
         for i, (key, value) in enumerate(named.items()):
             low = key.lower()
-            tag = ("pos" if re.search(r"position|rotary|freqs|cos|sin", low) else "alibi" if "alibi" in low
+            tag = ("alibi" if "alibi" in low or low == "position_bias" else "pos" if re.search(r"position|rotary|freqs|cos|sin", low)
                    else "mask" if "mask" in low else "residual" if "residual" in low
                    else "x" if i == 0 or low in ("hidden_states", "x") else "other")
             for t in _flat(value):
@@ -211,6 +219,8 @@ class _Watch(TorchFunctionMode):
         if not name.endswith("_") and target is None and all(self.ids.get(id(t)) in ins for t in outs):
             return
         tags = frozenset().union(*(self.tags[i] for i in ins)) if ins else {"other"}
+        if more.get("m") is not None and "rotary" in name.lower():      # it may be handed the tokens, but only makes angles
+            tags = frozenset({"pos"})
         i = len(self.events)
         ev = {"i": i, "name": name, "ins": ins, "m": None, "path": None, **more}
         self.events.append(ev)
@@ -481,14 +491,12 @@ def _read_attention(w, path, attn, result):
     kind = "MLA" if latent else "MHA" if kv == heads else "MQA" if kv == 1 else "GQA"
     title = {"MHA": "Attention, one K, V per head"}.get(kind, f"Attention, {kind}")
     rows.insert(0, {"k": "label", "d": {"label": title, "kind": title}})
-    return {"rows": rows, "plus": plus, "heads": heads, "kv": kv, "head_dim": d,
+    return {"rows": rows, "plus": plus, "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
             "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None}
 
 
 def _read_moe(path, calls, cfg):
-    n = _cfg(cfg, "num_local_experts", "n_routed_experts", "num_experts", "moe_num_experts", default="?")
-    top = _cfg(cfg, "num_experts_per_tok", "moe_top_k", "num_experts_per_token", default="?")
-    size = _cfg(cfg, "moe_intermediate_size", "intermediate_size", default="?")
+    n, top, size = ("?" if x is None else x for x in _experts(cfg))
     rows, seen = [], set()
     for p, m in calls:
         part = p[len(path) + 1:].split(".")[0]
@@ -577,17 +585,37 @@ def _read_mlp(w, path, mlp, result):
 
 
 # ---------------------------------------------------------------- running the model once
+def _parts(block):
+    """The layers of a block. A wrapper that holds the norms and the attention together, as in DBRX, is opened up."""
+    for name, m in block.named_children():
+        inner = list(m.named_children())
+        if "norm" in type(m).__name__.lower() and any(_role(n, x) == "attn" for n, x in inner):
+            yield from ((f"{name}.{n}", x) for n, x in inner)
+        else:
+            yield name, m
+
+
+def _experts(cfg):
+    """(number of experts, how many run for each token, their inner size), None where the settings do not say."""
+    look = lambda *names: _cfg(cfg, *names, default=_cfg(getattr(cfg, "ffn_config", None), *names))
+    return (look("num_local_experts", "n_routed_experts", "num_experts", "moe_num_experts"),
+            look("num_experts_per_tok", "moe_top_k", "num_experts_per_token"),
+            look("moe_intermediate_size", "intermediate_size", "ffn_hidden_size"))
+
+
 def _role(name, m):
-    low = name.lower() + " " + type(m).__name__.lower()
+    name = _last(name)
     if re.search(r"dropout|identity", type(m).__name__.lower()):
         return None
     if _is_norm(m):
         return "norm"
-    if re.search(r"attn|attention|mixer|mamba|ssm|recurrent|temporal|conv", low):
-        return "attn"
-    if re.search(r"mlp|ffn|feed_?forward|moe|ff\b", low) or _io(m) or _is_act(m):
-        return "mlp"
-    return None
+    attn, mlp = r"attn|attention|mixer|mamba|ssm|recurrent|temporal|conv", r"mlp|ffn|feed_?forward|moe|ff\b"
+    # the name in the block says more than the class: GptOssMLP has "ssm" in it, RecurrentGemmaMlp "recurrent"
+    for text, order in ((name.lower(), (("attn", attn), ("mlp", mlp))), (type(m).__name__.lower(), (("mlp", mlp), ("attn", attn)))):
+        for role, words in order:
+            if re.search(words, text):
+                return role
+    return "mlp" if _io(m) or _is_act(m) else None
 
 
 def _trace(model, blocks_name, blocks, cfg):
@@ -624,10 +652,12 @@ def _trace(model, blocks_name, blocks, cfg):
         watch.ids = watch.keep = watch.events = watch.shared = watch.owner = None
 
     for i, block in enumerate(blocks):
-        hook(block, lambda m, a, k, o, i=i: ends.__setitem__(i, (_copy(first(a, k)), _copy(o))))
-        for name, m in block.named_children():
+        hook(block, lambda m, a, k, o, i=i: ends.__setitem__(
+            i, (_copy(first(a, k)), _copy(o), _tensor(first(a, k)))))
+        for name, m in _parts(block):
             role, path = _role(name, m), f"{blocks_name}.{i}.{name}"
-            hook(m, lambda m, a, k, o, i=i, name=name: inside[i].append((name, m, _copy(first(a, k)), _copy(o))))
+            hook(m, lambda m, a, k, o, i=i, name=name: inside[i].append(
+                (name, m, _copy(first(a, k)), _copy(o), _tensor(first(a, k)), _tensor(o))))
             if role in ("attn", "mlp") and list(m.children()):
                 pre(m, lambda m, a, k, path=path: watch.start(m, a, k, path))
                 for n, sub in m.named_modules():
@@ -639,9 +669,10 @@ def _trace(model, blocks_name, blocks, cfg):
     was_training = [m for m in model.modules() if m.training]
     try:
         model.eval()
-        device = model.get_input_embeddings().weight.device
+        table = model.get_input_embeddings().weight
+        ids = torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0]
         with torch.no_grad(), watch:
-            model(input_ids=torch.tensor([[11, 25, 7, 42]], device=device), use_cache=False)
+            model(input_ids=ids, use_cache=False)
         return outside, inside, ends, parts, None
     except Exception as e:
         return outside, inside, ends, parts, e
@@ -657,33 +688,44 @@ def _trace(model, blocks_name, blocks, cfg):
 def _block(path, events, ends, parts):
     """One block as rows. The '+' signs are found from the real numbers."""
     seq = []
-    for name, m, x, y in events:
+    for name, m, x, y, x_raw, y_raw in events:
         role = _role(name, m)
         if role is None:
             continue
         if role == "mlp" and name not in parts:       # MLP layers kept loose in the block
             if seq and seq[-1][0] == "mlp" and seq[-1][1] is None:
                 seq[-1][2].append((f"{path}.{name}", m))
-                seq[-1][4] = y
+                seq[-1][4], seq[-1][6] = y, y_raw
             else:
-                seq.append(["mlp", None, [(f"{path}.{name}", m)], x, y])
+                seq.append(["mlp", None, [(f"{path}.{name}", m)], x, y, x_raw, y_raw])
         else:
-            seq.append([role, name, m, x, y])
+            seq.append([role, name, m, x, y, x_raw, y_raw])
 
-    r = ends[0]
+    def same(a, b, a_raw, b_raw, sure):
+        """The same result? When the numbers cannot tell (all zero, or NaN), ask if it is the same memory."""
+        return _is(a, b) and (sure or _same_memory(a_raw, b_raw))
+
+    r, r_raw = ends[0], ends[2]
     pending, outs, adds, parallel, scaled = None, [], set(), False, False
-    for i, (role, name, m, x, y) in enumerate(seq):
+    raws, pending_raw = [], None
+    for i, (role, name, m, x, y, x_raw, y_raw) in enumerate(seq):
         if pending is not None and x is not None and r is not None and x.shape == r.shape == pending.shape:
-            if _is(x, r) or any(_is(x, o) for o in outs[:-1]):
+            real = _finite(x) and _finite(pending)
+            sure = real and bool(pending.any())
+            if _is(x, pending) and _same_memory(x_raw, pending_raw):
+                pass                    # handed straight on, nothing was added
+            elif same(x, r, x_raw, r_raw, sure) or any(same(x, o, x_raw, w, sure) for o, w in zip(outs[:-1], raws)):
                 parallel = True
-            elif not _is(x, pending):
+            elif not same(x, pending, x_raw, pending_raw, real):
                 adds.add(i)
-                scaled = scaled or abs(_factor(x, r, pending) - 1) > 0.1
-                r = x
-        pending = y if y is not None else pending
+                scaled = scaled or real and abs(_factor(x, r, pending) - 1) > 0.1
+                r, r_raw = x, x_raw
+        if y is not None:
+            pending, pending_raw = y, y_raw
         outs.append(y)
+        raws.append(y_raw)
     built_in = {i for i, e in enumerate(seq) if e[1] in parts and parts[e[1]]["plus"]}
-    end_add = not built_in and pending is not None and not _is(ends[1], pending)
+    end_add = not built_in and pending is not None and not (_is(ends[1], pending) and _finite(pending))
 
     where = {role: next((i for i, e in enumerate(seq) if e[0] == role), None) for role in ("attn", "mlp")}
     a, b = where["attn"], where["mlp"]
@@ -741,10 +783,75 @@ def _span(idx):
     return ", ".join(text[:4]) + (", …" if len(text) > 4 else "")
 
 
+def _scan(params):
+    """(weights looked at, how many are zero, how many are NaN or infinite). Packed 4 or 8-bit weights are skipped."""
+    seen = zeros = broken = 0
+    for p in params:
+        if p.is_floating_point():
+            seen += p.numel()
+            zeros += int((p == 0).sum())
+            broken += int((~torch.isfinite(p)).sum())
+    return seen, zeros, broken
+
+
+def _weigh(blocks, ends, cfg):
+    """Numbers for every block: its weights, how many are zero, their usual size, and how far it moves a token."""
+    n, top, _ = _experts(cfg)
+    real = lambda x: x if x is not None and math.isfinite(x) else None
+    out = []
+    for i, b in enumerate(blocks):
+        got = {"attn": 0, "mlp": 0, "other": 0}
+        for name, m in _parts(b):
+            role = _role(name, m)
+            got[role if role in got else "other"] += _count(m)
+        got["other"] += _count(b) - got["attn"] - got["mlp"] - got["other"]
+        active = 0
+        for path, p in b.named_parameters():
+            if p.dim() < 2:
+                continue
+            if "expert" in path and "shared" not in path:
+                if not isinstance(n, int) or not isinstance(top, int) or not n:
+                    active = None
+                    break
+                active += p.numel() * min(top, n) // n
+            else:
+                active += p.numel()
+        got["active"] = active
+        seen, zeros, _ = _scan(b.parameters())
+        got["zeros"] = zeros / seen if seen else None
+        big = [p.detach() for p in b.parameters() if p.is_floating_point() and p.dim() >= 2]
+        count = sum(p.numel() for p in big)
+        got["rms"] = real(math.sqrt(sum(p.float().pow(2).sum().item() for p in big) / count)) if count else None
+        x, y = ends[i][:2]
+        fits = x is not None and y is not None and x.shape == y.shape
+        got["move"] = real(((y - x).norm(dim=-1) / x.norm(dim=-1)).median().item()) if fits else None
+        out.append(got)
+    return out
+
+
+def _download(name):
+    from transformers import AutoModelForCausalLM
+    try:
+        return AutoModelForCausalLM.from_pretrained(name, dtype="auto")
+    except OSError as e:
+        if re.search(r"gated|private repo|\b40[13]\b|restricted", str(e), re.I):
+            raise OSError(f"{name} could not be opened. Check the spelling. If the model is gated or private, ask for access on "
+                          f"https://huggingface.co/{name}, then set the HF_TOKEN environment variable to your token "
+                          "(or run: hf auth login) and try again.") from e
+        raise
+
+
 def inspect_model(model, name=None):
-    """Read one loaded model into a plain dict that the page can draw."""
+    """Read one model, loaded or by its Hugging Face name, into a plain dict that the page can draw."""
+    if isinstance(model, str):
+        name = name or model.rstrip("/").split("/")[-1]
+        model = _download(model)
+    if not hasattr(model, "config") or not hasattr(model, "get_input_embeddings"):
+        raise TypeError(f"{type(model).__name__} is not a Hugging Face language model. Give a loaded model or its name.")
+    if any(p.is_meta for p in model.parameters()):
+        raise ValueError(f"{type(model).__name__} has no weights in memory (some are on the meta device). Load it fully first.")
     cfg = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
-    name = name or str(getattr(model.config, "_name_or_path", "") or type(model).__name__).rstrip("/").split("/")[-1]
+    name = str(name or "").strip() or str(getattr(model.config, "_name_or_path", "") or type(model).__name__).rstrip("/").split("/")[-1]
     blocks_name, blocks = _find_blocks(model)
     outside, inside, ends, parts, error = _trace(model, blocks_name, blocks, cfg)
     if error is not None:
@@ -782,7 +889,9 @@ def inspect_model(model, name=None):
         if k:
             now.append({"k": k, "d": d | out})
     vocab = vocab or getattr(cfg, "vocab_size", None)
-    post.append({"k": "logits", "d": _box("logits", "Logits", f"{_n(vocab)} per token" if vocab else "") | {"out": f"4 × {_n(vocab)}" if vocab else ""}})
+    has_head = head is not None or any(x["k"] == "proj" and x["d"]["out"].endswith(f"× {_n(vocab or 0)}") for x in post)
+    if has_head:
+        post.append({"k": "logits", "d": _box("logits", "Logits", f"{_n(vocab)} per token" if vocab else "") | {"out": f"4 × {_n(vocab)}" if vocab else ""}})
 
     groups, info = {}, []
     for i, b in enumerate(blocks):
@@ -793,7 +902,7 @@ def inspect_model(model, name=None):
         for r in rows:
             keys = {x["k"]: x["d"] for x in r.get("rows", [])}
             if r["k"] == "attn":
-                got["attn"] = keys["label"]["label"].replace("Attention, ", "")
+                got["attn"] = keys["label"]["label"].replace("Attention, ", "") if got.get("heads") else None
                 q = keys.get("qkv")
                 got["qkv"] = {"fused": "1 fused layer", "separate": "3 separate layers"}.get(q["kind"], "compressed first") if q else None
                 got["qknorm"] = "yes" if "qknorm" in keys else "no"
@@ -818,18 +927,47 @@ def inspect_model(model, name=None):
 
     hidden = _cfg(cfg, "hidden_size", "n_embd", "d_model")
     total = model.num_parameters() if hasattr(model, "num_parameters") else _count(model)
-    part = lambda role: sum(_count(m) for b in blocks for n, m in b.named_children() if _role(n, m) == role)
+    part = lambda role: sum(_count(m) for b in blocks for n, m in _parts(b) if _role(n, m) == role)
     attn_p, mlp_p = part("attn"), part("mlp")
     pos = [x.get("pos") for x in info]
     place = ", ".join(k if pos.count(k) == len(pos) else f"{k} in {pos.count(k)} of {len(pos)} blocks"
                       for k in sorted({p for p in pos if p})) or ("learned table" if table else "–")
     types, window = getattr(cfg, "layer_types", None) or [], _cfg(cfg, "sliding_window")
-    slides = [i < len(types) and "sliding" in types[i] and bool(window) for i in range(len(blocks))]
-    reach = f"{sum(slides)} blocks see last {window}, {len(blocks) - sum(slides)} see all" if any(slides) else "all earlier tokens"
+    # without a list per block, a window in the settings counts for every block
+    slides = [bool(window) and bool(x.get("heads")) and ("sliding" in types[i] if i < len(types) else not types)
+              for i, x in enumerate(info)]
+    # GPT-Neo marks its short-sighted blocks on the attention itself; its cache still keeps every token
+    local = _cfg(cfg, "window_size")
+    sees = [window if s else local if any(getattr(m, "attention_type", None) == "local" for m in b.modules()) else None
+            for s, b in zip(slides, blocks)]
+    near, far = [w for w, x in zip(sees, info) if w and x.get("heads")], sum(1 for w, x in zip(sees, info) if not w and x.get("heads"))
+    rest = len(blocks) - len(near) - far
+    count = lambda k, one, many: f"{k} block {one}" if k == 1 else f"{k} blocks {many}"
+    if not near and not far:
+        reach = "–"
+    elif not near and not rest:
+        reach = "all earlier tokens"
+    elif not far and not rest:
+        reach = f"last {_n(near[0])} tokens"
+    else:
+        reach = ", ".join(([count(len(near), "sees", "see") + f" last {_n(near[0])}"] if near else []) + (
+            [count(far, "sees", "see") + " all"] if far else []) + ([count(rest, "has", "have") + " no known attention"] if rest else []))
     wide = lambda x: x.get("width") if isinstance(x.get("width"), int) else None
-    cache = None
-    if all(x.get("kv") and x.get("attn") != "MLA" for x in info):
-        cache = sum(2 * x["kv"] * x["head_dim"] * (min(1000, window) if s else 1000) * 2 for x, s in zip(info, slides))
+    # K and V numbers per token; MLA keeps its one compressed vector and the part of K that RoPE turned
+    packed = (_cfg(cfg, "kv_lora_rank") or 0) and cfg.kv_lora_rank + (_cfg(cfg, "qk_rope_head_dim") or 0)
+    keeps = [0 if not x.get("kv") else packed if packed and x.get("attn") == "MLA" else x["kv"] * (x["head_dim"] + x["v_dim"]) for x in info]
+    cached = sum(1 for k in keeps if k)
+    cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
+    cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
+    stats = _weigh(blocks, ends, cfg)
+    seen, zeros, broken = _scan(model.parameters())
+    active = [b.pop("active") for b in stats]
+    used = head_work = None
+    if all(a is not None for a in active):
+        head_work = math.prod(_io(head)) if head is not None and _io(head) else 0
+        used = sum(active) + head_work
+    # every new token is scored against each earlier one (Q·K), then mixes that many V vectors
+    score = sum(2 * x["heads"] * x["head_dim"] * (min(1000, window) if s else 1000) for x, s in zip(info, slides) if x.get("heads"))
     longest = _cfg(cfg, "max_position_embeddings", "n_positions")
     num = lambda label, v, text=None: [label, text or (_n(v) if v else "–"), v or None]
     facts = {
@@ -843,7 +981,7 @@ def inspect_model(model, name=None):
             each("MLP", lambda x: x.get("mlp")),
             each("Gate and up layers", lambda x: x.get("gate")),
             ["Attention reach", reach, None],
-            ["lm_head", "same weights as embedding" if tied else "its own weights", None]],
+            ["lm_head", "same weights as embedding" if tied else "its own weights" if has_head else "none", None]],
         "Sizes": [
             num("Parameters", total, _big(total)),
             num("Blocks", len(blocks), str(len(blocks)) + (f", {len(groups)} different kinds" if len(groups) > 1 else "")),
@@ -858,8 +996,17 @@ def inspect_model(model, name=None):
         "Memory": [
             num("Weights, 16-bit", total * 2, _bytes(total * 2)),
             num("Weights, 4-bit", total / 2, "about " + _bytes(total / 2)),
-            num("KV cache for 1,000 tokens, 16-bit", cache, _bytes(cache) if cache else "–")],
+            num("KV cache for 1,000 tokens, 16-bit", cache, cache_text)],
+        "Work for one new token": [
+            num("Multiply-adds in the layers", used, _big(used) if used else "–"),
+            num("Multiply-adds in attention scores, 1,000 tokens", score, _big(score) if score else "–"),
+            num("Share spent in lm_head", None, f"{head_work / used:.0%}" if used and head_work else "–")],
+        "Weight check": [
+            num("Weights that are exactly zero", zeros, ("under 0.1%" if zeros / seen < 0.001 else f"{zeros / seen:.1%}") if zeros else "none" if seen else "–"),
+            num("NaN or infinite weights", broken, _n(broken) if broken else "none" if seen else "–")],
     }
+    memory = {"weights": total, "longest": longest,      # K and V numbers kept per token, and the window if there is one
+              "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name,
-            "facts": facts, "share": share, "shareText": [_big(v) for v in share]}
+            "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share]}

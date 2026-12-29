@@ -18,6 +18,22 @@ pip install .
 
 You need Python 3.10 or newer.
 
+### Models that need a token
+
+Some models, such as Llama and Gemma, are gated. To load one by name:
+
+1. Open its page on [huggingface.co](https://huggingface.co) and accept the terms.
+2. Make a token with read access at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
+3. Set it as `HF_TOKEN` before you start Python, Jupyter or `layersmith`:
+
+```bash
+export HF_TOKEN="hf_..."          # macOS and Linux
+$env:HF_TOKEN = "hf_..."          # Windows PowerShell
+```
+
+Running `hf auth login` once works too. Open models, such as `distilgpt2` and `Qwen/Qwen3-0.6B`, need no
+token. Keep the token out of your code and notebooks. layersmith does not put it in the files it saves.
+
 ## Quick start
 
 ```python
@@ -104,18 +120,36 @@ compare([gpt, qwen], save="comparison.html")
 ### The numbers, without a drawing
 
 ```python
+compare([gpt, qwen], save="stats.csv")      # or .md for a table, .json for everything
+```
+
+Or read them in Python. `inspect_model` takes a loaded model or a name:
+
+```python
 from layersmith import inspect_model
 
 info = inspect_model(qwen)
 for name, value, _ in info["facts"]["Sizes"]:
     print(name, value)
+for number, block in enumerate(info["blocks"]):
+    print(number, block["attn"], block["mlp"], block["zeros"], block["move"])
 ```
+
+### Dark pictures
+
+```python
+compare([gpt, qwen], picture=True, part="attention", theme="dark", save="attention.png")
+```
+
+![The attention of four models in dark colours](docs/attention-dark.png)
 
 ### From a terminal
 
 ```bash
 layersmith distilgpt2 Qwen/Qwen3-0.6B
 layersmith distilgpt2 Qwen/Qwen3-0.6B --part mlp --save mlp.png
+layersmith distilgpt2 Qwen/Qwen3-0.6B --save stats.md
+layersmith --help
 ```
 
 ## What you can do in the page
@@ -124,10 +158,41 @@ layersmith distilgpt2 Qwen/Qwen3-0.6B --part mlp --save mlp.png
 
 - Look at the whole model, only attention, or only the MLP.
 - Highlight what is built differently from any model you pick, or hide what is the same.
-- Read the differences and the stats: sizes, memory, KV cache, where the weights are.
 - Click a box to see what the step does, its name in the code and its sizes, for every model.
 - Click a square to look at another block. Orange squares are blocks built differently.
-- On localhost: add another model by name, save a picture, or save the page as one file.
+- Put the models in the order you want: drag a model's name, or use the arrows next to it.
+  In the other views, drag the names at the top.
+- On localhost: add another model by name, or save the page as one file.
+
+### Light and dark
+
+**Auto** follows your system. **Light** and **Dark** stay as you set them. `theme="dark"` picks one from Python.
+
+![The whole model in dark mode](docs/page-dark.png)
+
+### Blocks
+
+One bar for each block, with every model on the same scale. Click a bar to open that block.
+Here the MLPs of blocks 8 to 15 were made smaller, and in blocks 18 to 23 half of one MLP layer was set to zero.
+
+![The Blocks view for a model before and after pruning](docs/blocks.png)
+
+| Chart | What it tells you |
+|---|---|
+| Weights in each block | Where the size is, and which blocks were cut |
+| How far each block moves a token | The size of the change a block makes, next to the token coming in |
+| Usual size of a weight | Blocks whose weights are much larger or smaller than the rest |
+| Weights that are exactly zero | Pruning that zeroes weights but keeps the sizes |
+
+"How far each block moves a token" comes from 4 fixed test tokens, not from real text. Use it to find
+blocks to look at, not to decide which ones to remove.
+
+### Stats and memory
+
+Stats lists the design, the sizes, the memory, the work for one new token, and whether any weights are NaN or
+infinite. Below that you can pick a length, a batch and a precision to see what a model needs to run.
+
+![Memory for four models at the chosen length and batch](docs/memory.png)
 
 ## Options
 
@@ -136,7 +201,8 @@ layersmith distilgpt2 Qwen/Qwen3-0.6B --part mlp --save mlp.png
 | `part="attention"` or `"mlp"` | Start with only that part |
 | `block=2` | Start at block 2 |
 | `sizes=True` | Show the size of the result after each step |
-| `save="mlp.png"` | Also save a file: `.png`, `.svg`, `.pdf` or `.html` |
+| `theme="dark"` or `"light"` | Colours of the page or picture. The default, `"auto"`, follows your system; pictures are light |
+| `save="mlp.png"` | Also save a file: `.png`, `.svg`, `.pdf`, `.html`, `.json`, `.csv` or `.md` |
 | `port=9000` | Use your own port with `localhost=True` |
 | `height=900` | Height of the notebook view in pixels |
 
@@ -145,6 +211,10 @@ layersmith distilgpt2 Qwen/Qwen3-0.6B --part mlp --save mlp.png
 - It is made for text models that `AutoModelForCausalLM` can load.
 - Steps that do not depend on each other (Q, K and V, or gate and up) are drawn on one row.
 - PyTorch often runs the whole softmax step as one call. Then it is one box here too.
+- The weights have to be in memory, so a model needs about as much free RAM as its files take on disk.
+- Multiply-adds count the weight matrices one token passes through. In a mixture of experts only the chosen experts count.
+- For compressed attention (MLA), as in DeepSeek, the KV cache counts the compressed vectors. Programs that store
+  full K and V, such as older `transformers` versions, need more. Blocks without attention, as in Mamba, hold a small state that is not counted.
 - For a part it does not recognise, it lists the layers in the order they ran.
 
 ## Working on the code

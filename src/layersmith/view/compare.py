@@ -7,23 +7,23 @@ from pathlib import Path
 
 import torch.nn as nn
 
+from .export import _export
 from .inspect import inspect_model
 from .server import serve
 
 _PAGE = Path(__file__).with_name("page.html")
 _PARTS = {"all": "all", "attention": "attn", "mlp": "mlp"}
+_PICTURES, _TABLES = (".png", ".svg", ".pdf"), (".json", ".csv", ".md")
 
 
 def _render(data, start, token=None):
-    js = lambda x: json.dumps(x, ensure_ascii=False).replace("</", "<\\/")
+    js = lambda x: json.dumps(x, ensure_ascii=False).replace("<", "\\u003c")
     page = _PAGE.read_text(encoding="utf-8")
     return page.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 
 def _load(name, label=None):
-    from transformers import AutoModelForCausalLM
-    model = AutoModelForCausalLM.from_pretrained(name, dtype="auto")
-    return inspect_model(model, label or name.rstrip("/").split("/")[-1])
+    return inspect_model(name, label)
 
 
 def _in_notebook():
@@ -34,7 +34,8 @@ def _in_notebook():
         return False
 
 
-def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, save=None, height=900):
+def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, theme="auto",
+            save=None, height=900):
     """Draw the architecture of one or more Hugging Face models side by side.
 
     models     loaded models or Hugging Face names, as a list or as {"your name": model}
@@ -44,7 +45,9 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     part       "all", "attention" or "mlp"
     block      which block to show first
     sizes      also show the size of the result after each step
-    save       also write a file: .png, .svg or .pdf for a picture, .html for the page
+    theme      "light", "dark" or "auto" (the page follows your system, a picture is light)
+    save       also write a file: .png, .svg or .pdf for a picture, .html for the page,
+               .json, .csv or .md for the numbers
     height     height of the notebook view in pixels
 
     With neither picture nor localhost you get the interactive view under the notebook cell.
@@ -55,33 +58,38 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
         raise ValueError("port only works together with localhost=True.")
     if part not in _PARTS:
         raise ValueError('part must be "all", "attention" or "mlp".')
+    if theme not in ("auto", "light", "dark"):
+        raise ValueError('theme must be "auto", "light" or "dark".')
     kind = Path(save).suffix.lower() if save else None
-    if save and kind not in (".png", ".svg", ".pdf", ".html"):
-        raise ValueError("save must end in .png, .svg, .pdf or .html.")
+    if save and kind not in (*_PICTURES, *_TABLES, ".html"):
+        raise ValueError("save must end in .png, .svg, .pdf, .html, .json, .csv or .md.")
     if isinstance(models, (nn.Module, str)):
         models = [models]
     pairs = list(models.items()) if isinstance(models, dict) else [(None, m) for m in models]
     if not pairs:
         raise ValueError("Give at least one model.")
     data = [_load(m, name) if isinstance(m, str) else inspect_model(m, name) for name, m in pairs]
-    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes)}
+    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "theme": theme}
 
     notebook = _in_notebook()
-    if save and kind == ".html":
-        Path(save).write_text(_render(data, start), encoding="utf-8")
-    if picture or kind in (".png", ".svg", ".pdf"):
+    saved = [Path(save)] if save else []
+    if save:
+        saved[0].parent.mkdir(parents=True, exist_ok=True)
+    if kind == ".html" or kind in _TABLES:
+        saved[0].write_text(_render(data, start) if kind == ".html" else _export(data, kind), encoding="utf-8")
+    if picture or kind in _PICTURES:
         from .picture import _figure, picture_bytes
-        fig = _figure(data, start["view"], start["block"], start["sizes"])
-        if kind in (".png", ".svg", ".pdf"):
+        fig = _figure(data, start["view"], start["block"], start["sizes"], theme)
+        if kind in _PICTURES:
             fig.savefig(save, dpi=200)
         elif not notebook:
-            save = "layersmith.png"
-            fig.savefig(save, dpi=200)
+            saved.append(Path("layersmith.png"))
+            fig.savefig(saved[-1], dpi=200)
         if picture and notebook:
             from IPython.display import Image, display
             display(Image(data=picture_bytes(fig), width=int(fig.get_figwidth() * 100)))
-    if save:
-        print(f"Saved {Path(save).resolve()}")
+    for path in saved:
+        print(f"Saved {path.resolve()}")
     if picture or (save and not notebook and not localhost):
         return
 

@@ -5,7 +5,9 @@ from functools import lru_cache
 from .inspect import _merge
 
 COL, GAP, PAD, SIDE = 262, 26, 13, 20
-INK, SOFT, LINE, PANEL, HI, HIBG = "#262626", "#5c5c5c", "#8a8a8a", "#f4f4f3", "#c84a21", "#faece7"
+THEMES = {      # ink, soft ink, lines, panels, highlight, highlight fill, background
+    "light": ("#262626", "#5c5c5c", "#8a8a8a", "#f4f4f3", "#c84a21", "#faece7", "#ffffff"),
+    "dark": ("#ececea", "#b0b0ab", "#85857f", "#262625", "#ef8159", "#43271d", "#1c1c1b")}
 
 
 @lru_cache(maxsize=None)
@@ -71,10 +73,11 @@ def _text(d):
         (d.get("title") or d.get("label") or d.get("op")) + (d.get("sub") or ""))
 
 
-def _figure(data, part="all", block=0, sizes=False):
+def _figure(data, part="all", block=0, sizes=False, theme="light"):
     from matplotlib.figure import Figure
     from matplotlib.patches import Circle, FancyBboxPatch
 
+    INK, SOFT, LINE, PANEL, HI, HIBG, BACK = THEMES["dark" if theme == "dark" else "light"]
     blocks = [min(block, m["n"] - 1) for m in data]
     picks = [next(i for i, g in enumerate(m["groups"]) if b in g["idx"]) for m, b in zip(data, blocks)]
     plan = _plan(data, picks, part)
@@ -125,7 +128,7 @@ def _figure(data, part="all", block=0, sizes=False):
         y += 14
     W, H = 2 * SIDE + len(data) * COL + (len(data) - 1) * GAP, y + 32
 
-    fig = Figure(figsize=(W / 100, H / 100), dpi=100, facecolor="white")
+    fig = Figure(figsize=(W / 100, H / 100), dpi=100, facecolor=BACK)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, W)
     ax.set_ylim(H, 0)
@@ -148,7 +151,7 @@ def _figure(data, part="all", block=0, sizes=False):
             ax.plot([x - 4, x, x + 4], [y2 - 5, y2 - 1, y2 - 5], color=LINE, lw=1.0, zorder=3)
 
     def box(x, y, w, h, d, hot):
-        rect(x, y, w, h, HIBG if hot else "white", HI if hot else LINE, z=4)
+        rect(x, y, w, h, HIBG if hot else BACK, HI if hot else LINE, z=4)
         ls = lay(d, w - (12 if w > 200 else 10))
         words(x + w / 2, y + (h - tall(ls)) / 2 + 7, ls)
 
@@ -163,7 +166,7 @@ def _figure(data, part="all", block=0, sizes=False):
             rect(x0 + 5, a, COL - 10, b - a, PANEL, z=2)
         same = len(m["groups"][picks[c]]["idx"]) - 1
         note = f"Block {blocks[c]}, " + ("not like any other" if not same and m["n"] > 1 else "same as the other " + str(
-            same) if same == m["n"] - 1 else f"same as {same} others")
+            same) if same == m["n"] - 1 else f"same as {same} other" + "s" * (same > 1))
         words(mid, frame[0] + 10, [(f"× {m['n']} blocks", 13, True, False, INK)] + ([(note, 11, False, False, SOFT)] if m["n"] > 1 else []))
         if part == "all":
             wire(mid, frame[0] - 7, frame[0] + 9)
@@ -194,7 +197,7 @@ def _figure(data, part="all", block=0, sizes=False):
                 cy = top + 28
                 if y + h > cy + 13:
                     wire(mid, cy + 13, y + h)
-                ax.add_patch(Circle((mid, cy), 12.5, fc=HIBG if hot else "white", ec=HI if hot else LINE, lw=1.0, zorder=4))
+                ax.add_patch(Circle((mid, cy), 12.5, fc=HIBG if hot else BACK, ec=HI if hot else LINE, lw=1.0, zorder=4))
                 words(mid, cy - 11, [(d["op"], 14, True, False, INK)])
                 extra = [(d["out"], 10.5, False, True, INK)] if sizes and d.get("out") else []
                 words(mid + 21, cy - (16 if extra else 9), [(d["sub"], 11.5, False, False, SOFT)] + extra, align="left")

@@ -196,7 +196,7 @@ layersmith --help
 
 ### Add models from Hugging Face
 
-*On localhost.* Type part of a name to search the text models on Hugging Face, most downloaded first. Each result shows
+*On localhost.* Type part of a name to search Hugging Face, most downloaded first, or paste a link to a model. Each result shows
 its download size, and says if it needs a token or is too big for the memory of your computer. Pick one, then click
 **Add model**. Nothing is downloaded before that.
 
@@ -206,19 +206,21 @@ While a model loads, a small window shows the step it is at, the percentage, how
 (With `transformers` 4, a download only shows its total size.)
 You can keep using the page, hide the window, or reload the page: loading goes on. Models are added one at a time.
 If a model needs a library that you do not have, such as `timm` for Gemma 3n, it says so before the download starts.
+Install it and click **Add model** again. With `transformers` 5 you do not have to restart Python or the notebook.
 
 ![The progress of a model that is being downloaded](docs/loading.png)
 
-The search only lists models that your version of `transformers` can load. It leaves out GGUF, 4-bit, 8-bit and other packed
-versions, and models that need their own code. You can still type any full name, such as `Qwen/Qwen3-0.6B`.
+Models that layersmith cannot open are listed below the others when there is room, with the reason: GGUF and MLX files, 4-bit, 8-bit and
+other packed versions, add-ons (LoRA), models that do not write text, and kinds that your version of `transformers` does not know.
 
 ### Settings for this session
 
 *On localhost.* Click **Settings** to enter your `HF_TOKEN` when you did not set it before you started.
 Under **Set another variable** you can enter any other one.
 
-![The settings, with a field for HF_TOKEN](docs/settings.png)
+![The settings, after a token was set for this session](docs/settings.png)
 
+Once it is set, the panel says so in green and the button reads **Settings: token set**.
 What you enter is **only valid for this session**. It stays in memory on your computer, is only used to search and to load
 the models you add, and is gone when layersmith stops. It is never shown again, and never written to a file or a saved page.
 Some variables, such as `HF_HOME`, are only read when Python starts, so set those before.
@@ -268,7 +270,10 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 
 ## Good to know
 
-- It is made for text models that `AutoModelForCausalLM` can load.
+- It is made for models that write text and that `transformers` can load. For models that also take pictures, such as Ministral 3 or
+  LLaVA, it draws the part that writes the text.
+- Models are kept in Hugging Face's own folder, `~/.cache/huggingface/hub`, not in your virtual environment, so all your projects share them.
+  `hf cache ls` lists them and `hf cache rm` removes one. To use another folder, set `HF_HOME` before you start Python.
 - The page runs on your own computer. What you type in the search box goes to Hugging Face, together with your token if you
   have set one. Loading a model by name contacts Hugging Face too.
 - A download can be larger than the model in memory, because some files store shared weights twice. Stats counts them once.

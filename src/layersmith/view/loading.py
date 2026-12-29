@@ -1,23 +1,96 @@
 """Downloads and opens a model, and says how far it is."""
+import ast
+import importlib
 import inspect
+import json
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-_WEIGHTS = [r"model\.safetensors", r"model-\d+-of-\d+\.safetensors", r"pytorch_model\.bin", r"pytorch_model-\d+-of-\d+\.bin"]
+_WEIGHTS = ["model.safetensors", "model.safetensors.index.json", "pytorch_model.bin", "pytorch_model.bin.index.json"]       # in the order transformers looks
+
+
+def _kinds():
+    """The kinds of model this transformers version can load: text models, then models that also take pictures."""
+    from transformers.models.auto import modeling_auto as auto
+    return set(auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES), set(auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES)
+
+
+def _class_for(name):
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
+    try:
+        kind = AutoConfig.from_pretrained(name).model_type
+    except Exception:           # loading it gives the clear error
+        return AutoModelForCausalLM
+    text, picture = _kinds()
+    return AutoModelForImageTextToText if kind in picture - text else AutoModelForCausalLM
+
+
+def _forget_missing():
+    """Let transformers notice libraries that were installed after Python started. Returns False if this version cannot.
+
+    Version 5 keeps what it did not find in caches, which can be emptied. Its files that are already loaded skipped
+    their "if is_timm_available(): import timm" lines, so the imports among those are run now.
+    """
+    from transformers.utils import import_utils
+    if not hasattr(import_utils.is_timm_available, "cache_clear"):
+        return False
+    importlib.invalidate_caches()
+    for f in list(vars(import_utils).values()):
+        if hasattr(f, "cache_clear"):
+            f.cache_clear()
+    for name, module in list(sys.modules.items()):
+        file = getattr(module, "__file__", None)
+        if not name.startswith("transformers.models.") or not file or not file.endswith(".py"):
+            continue
+        source = Path(file).read_text(encoding="utf-8")
+        if not re.search(r"^if is_\w+_available\(\)", source, re.M):
+            continue
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.If) and re.match(r"is_\w+_available\(\)", ast.unparse(node.test)):
+                lines = [x for x in node.body if isinstance(x, (ast.Import, ast.ImportFrom)) and
+                         any(getattr(module, (n.asname or n.name).split(".")[0], None) is None for n in x.names)]
+                try:
+                    if lines and eval(ast.unparse(node.test), vars(module)):
+                        exec(compile(ast.Module(lines, []), file, "exec"), vars(module))
+                except Exception:           # still missing, or not needed for this model
+                    continue
+    return True
+
+
+def _look_again(make):
+    """Run make(). If a library is missing, look for it once more: it may have been installed after Python started."""
+    try:
+        return make()
+    except ImportError as e:
+        first = " ".join(str(e).split())
+        if not _forget_missing():
+            raise ImportError(first) from e
+    try:
+        return make()
+    except ImportError as e:
+        why = " ".join(str(e).split())
+        raise ImportError(re.sub(r" ?Please note that you may need to restart your runtime after installation\.", "", why) +
+                          " Then add the model again.") from e
+    except Exception as e:
+        raise ImportError(f"{first} If you have just installed it, restart Python or the notebook kernel.") from e
 
 
 def _need(name):
     """Build the model without weights, so a library it needs and that is missing is known before a large download."""
     import torch
-    from transformers import AutoConfig, AutoModelForCausalLM
-    try:
+    from transformers import AutoConfig
+
+    def build():
         with torch.device("meta"):
-            AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(name))
+            _class_for(name).from_config(AutoConfig.from_pretrained(name))
+    try:
+        _look_again(build)
     except ImportError as e:
-        raise ImportError(f"{' '.join(str(e).split())} Nothing was downloaded yet.") from e
+        raise ImportError(f"{e} Nothing was downloaded yet.") from e
     except Exception:           # loading it for real gives the clear error
         pass
 
@@ -33,15 +106,23 @@ def _fetch(name, tell):
     """Download the weight files, telling the bytes so far. What it cannot plan is left to transformers."""
     if Path(name).is_dir():
         return
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download, snapshot_download
     from huggingface_hub.utils import tqdm
+
+    class Quiet(tqdm):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **{**kwargs, "disable": True})
     counts = "dry_run" in inspect.signature(snapshot_download).parameters       # huggingface_hub 0.x does not count bytes for us
     try:
-        plan = snapshot_download(name, dry_run=True, allow_patterns=["*.safetensors", "*.bin"]) if counts else _plan(name)
+        plan = snapshot_download(name, dry_run=True, allow_patterns=["*.safetensors", "*.bin", "*.index.json"], tqdm_class=Quiet) if counts else _plan(name)
+        plan = {f.filename: f for f in plan}
+        first = next(f for f in _WEIGHTS if f in plan)
+        names = {first}
+        if first.endswith(".json"):         # the index lists the files, whatever they are called
+            names = set(json.loads(Path(hf_hub_download(name, first)).read_text(encoding="utf-8"))["weight_map"].values())
+        files = [plan[f] for f in sorted(names) if plan[f].will_download]
     except Exception:           # offline, no access, or an older huggingface_hub: transformers gives the clear error
         return
-    files = next((found for kind in _WEIGHTS if (found := [f for f in plan if re.fullmatch(kind, f.filename)])), [])
-    files = [f for f in files if f.will_download]
     total = sum(f.file_size or 0 for f in files)
     if not total:
         return
@@ -101,13 +182,12 @@ def _opening(tell):
 
 
 def _download(name, tell=None):
-    from transformers import AutoModelForCausalLM
     try:
         if tell is None:
-            return AutoModelForCausalLM.from_pretrained(name, dtype="auto")
+            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
         _fetch(name, tell)
         with _opening(tell):
-            return AutoModelForCausalLM.from_pretrained(name, dtype="auto")
+            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
     except OSError as e:
         if re.search(r"gated|private repo|\b40[13]\b|restricted", str(e), re.I):
             raise OSError(f"{name} could not be opened. Check the spelling. If the model is gated or private, ask for access on "

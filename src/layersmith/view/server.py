@@ -29,7 +29,8 @@ def _with(values):
 
 
 _FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}       # bytes for one weight
-_OTHER = {"gguf", "mlx", "bitsandbytes", "4-bit", "8-bit", "awq", "gptq", "custom_code"}      # formats this cannot load
+_WRITES = {None, "text-generation", "image-text-to-text", "any-to-any", "audio-text-to-text", "video-text-to-text"}
+_PACKED = {"bitsandbytes", "4-bit", "8-bit", "awq", "gptq", "compressed-tensors"}
 
 
 def _memory():
@@ -40,23 +41,51 @@ def _memory():
         return None
 
 
+def _why_not(m, known):
+    """Why a model from the search cannot be opened here, or None if it can."""
+    tags, kind, task = set(m.tags or []), (m.config or {}).get("model_type"), m.pipeline_tag
+    kinds = dict(m.safetensors.parameters) if m.safetensors else {}
+    if "gguf" in tags:
+        return "GGUF file for llama.cpp. Look for the original model."
+    if "mlx" in tags:
+        return "Version for Apple MLX. Look for the original model."
+    if "onnx" in tags and not kinds:
+        return "ONNX version. Look for the original model."
+    if tags & {"peft", "lora"}:
+        return "An add-on (LoRA) for another model, not a whole model."
+    if task not in _WRITES:
+        return f"Made for {task.replace('-', ' ')}, not for writing text."
+    if tags & _PACKED or sum(n for k, n in kinds.items() if k not in _FLOATS) > 0.1 * sum(kinds.values()):
+        return "Its weights are packed into fewer bits. Look for a 16-bit version."
+    if kind not in known:
+        return (f"Your version of transformers does not know this kind of model ({kind})." if kind else
+                "Has no settings file that transformers can read.")
+    return None
+
+
 def _search(text, token=None):
-    """Text models on Hugging Face that match and that this transformers version can load, the most downloaded first."""
+    """Models on Hugging Face that match, the most downloaded first: those that can be opened, and a few that cannot, with the reason."""
     from huggingface_hub import HfApi
-    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES as known
-    found, room = [], _memory()
-    for m in HfApi().list_models(search=text, filter="transformers", pipeline_tag="text-generation", sort="downloads", limit=40,
-                                 expand=["downloads", "gated", "safetensors", "tags", "config"], token=token):
-        if _OTHER & set(m.tags or []) or (m.config or {}).get("model_type") not in known:
+
+    from .loading import _kinds
+    known, room, found, other = set().union(*_kinds()), _memory(), [], []
+    for m in HfApi().list_models(search=text, sort="downloads", limit=100, token=token,
+                                 expand=["downloads", "gated", "safetensors", "tags", "config", "pipeline_tag"]):
+        why = _why_not(m, known)
+        if why:
+            other.append({"name": m.id, "why": why})
             continue
-        kinds = dict(m.safetensors.parameters) if m.safetensors else {}
-        if sum(n for kind, n in kinds.items() if kind not in _FLOATS) > 0.1 * sum(kinds.values()):      # packed weights
-            continue
-        size = sum(n * _FLOATS.get(kind, 1) for kind, n in kinds.items())
+        size = sum(n * _FLOATS.get(kind, 1) for kind, n in (m.safetensors.parameters if m.safetensors else {}).items())
         found.append({"name": m.id, "downloads": m.downloads or 0, "gated": bool(m.gated), "size": size or None, "large": bool(room and size > room)})
-        if len(found) == 8:
-            break
-    return found
+    plain = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())           # "gemma 3" should give gemma-3 before gemma-4
+    for models in (found, other):
+        models.sort(key=lambda m: plain(text) not in plain(m["name"]))
+    return {"found": found[:8], "other": other[:max(0, min(4, 8 - len(found)))]}
+
+
+def _name_in(text):
+    """The model name in what was typed or pasted, which may be a link."""
+    return re.sub(r"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/([^/?#\s]+/[^/?#\s]+).*$", r"\4", text.strip())
 
 
 def _hide(text, values):
@@ -153,7 +182,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path != "/add":
             return reply({"error": "Not found"}, 404)
         try:
-            name = str(json.loads(raw)["name"]).strip()
+            name = _name_in(str(json.loads(raw)["name"]))
         except (ValueError, KeyError, TypeError):
             return reply({"error": "Type a model name first."}, 400)
         if not re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)?", name):
@@ -167,12 +196,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _find(self, raw, reply):
         try:
-            text = str(json.loads(raw)["text"]).strip()[:100]
+            text = _name_in(str(json.loads(raw)["text"]))[:100]
         except (ValueError, KeyError, TypeError):
             return reply({"error": "Type a model name first."}, 400)
         token = self.server.given.get("HF_TOKEN")
         try:
-            reply({"found": _search(text, token) if text else []})
+            reply(_search(text, token) if text else {"found": [], "other": []})
         except Exception:           # offline, or Hugging Face did not answer
             reply({"error": "Could not reach Hugging Face to search. You can still type a full name, like Qwen/Qwen3-0.6B."}, 502)
 

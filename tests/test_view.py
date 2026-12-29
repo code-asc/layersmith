@@ -436,9 +436,10 @@ def test_settings_are_gone_after_stop(site):
 
 
 # ---- searching Hugging Face
-def hub_model(name, tags=(), gated=False, type="llama", **kinds):
+def hub_model(name, tags=(), gated=False, type="llama", task="text-generation", **kinds):
     from types import SimpleNamespace as N
-    return N(id=name, downloads=5, gated=gated, tags=list(tags), config=type and {"model_type": type}, safetensors=N(parameters=kinds, total=sum(kinds.values())) if kinds else None)
+    return N(id=name, downloads=5, gated=gated, tags=list(tags), config=type and {"model_type": type}, pipeline_tag=task,
+             safetensors=N(parameters=kinds, total=sum(kinds.values())) if kinds else None)
 
 
 def test_search(site, monkeypatch):
@@ -446,23 +447,39 @@ def test_search(site, monkeypatch):
     from layersmith.view import server as _server
     server, url = site
     key, asked = {"X-Layersmith": server.token}, []
+    good = [hub_model("a/small", ["custom_code"], BF16=1000), hub_model("a/huge", gated="manual", F32=10**6),
+            hub_model("a/pictures", type="llava", task="image-text-to-text"), hub_model("a/untagged", task=None)]
+    bad = [hub_model("b/gguf", ["gguf"], type=None), hub_model("b/mlx", ["mlx"]), hub_model("b/lora", ["peft"]), hub_model("b/speech", type="whisper", task="automatic-speech-recognition"),
+           hub_model("b/eight", BF16=10, F8_E4M3=90), hub_model("b/new", type="not_in_transformers"), hub_model("b/bare", type=None), hub_model("b/onnx", ["onnx"])]
+    listed = []
 
     def models(self, **how):
         asked.append(how)
-        return iter([hub_model("a/small", BF16=1000), hub_model("a/packed", ["gguf"]), hub_model("a/new", type="not_in_transformers"),
-                     hub_model("a/bare", type=None), hub_model("a/eight", BF16=10, F8_E4M3=90), hub_model("a/huge", gated="manual", F32=10**6),
-                     hub_model("a/unknown")] + [hub_model(f"b/{i}") for i in range(20)])
+        return iter(listed)
     monkeypatch.setattr(huggingface_hub.HfApi, "list_models", models)
     monkeypatch.setattr(_server, "_memory", lambda: 10**6)
+    find = lambda text: json.loads(call(url + "/search", {"text": text}, **key)[1])
     assert call(url + "/search", {"text": "a"})[0] == 403
     call(url + "/settings", {"name": "HF_TOKEN", "value": "hf_mine"}, **key)
-    status, answer = call(url + "/search", {"text": " a "}, **key)
-    found = json.loads(answer)["found"]
-    assert status == 200 and asked[0]["search"] == "a" and asked[0]["token"] == "hf_mine" and "hf_mine" not in answer
-    assert [m["name"] for m in found[:3]] == ["a/small", "a/huge", "a/unknown"] and len(found) == 8
-    assert (found[0]["size"], found[0]["large"], found[0]["gated"]) == (2000, False, False)
-    assert (found[1]["size"], found[1]["large"], found[1]["gated"]) == (4 * 10**6, True, True)
-    assert found[2]["size"] is None and not found[2]["large"]
+    listed[:] = bad[:2] + good
+    got = find(" a ")
+    assert asked[0]["search"] == "a" and asked[0]["token"] == "hf_mine" and "hf_mine" not in json.dumps(got)
+    assert [m["name"] for m in got["found"]] == ["a/small", "a/huge", "a/pictures", "a/untagged"] and [m["name"] for m in got["other"]] == ["b/gguf", "b/mlx"]
+    assert [(m["size"], m["large"], m["gated"]) for m in got["found"][:3]] == [(2000, False, False), (4 * 10**6, True, True), (None, False, False)]
+    whys = []
+    for m in bad:
+        listed[:] = [m]
+        got = find("b")
+        assert got["found"] == []
+        whys.append(got["other"][0]["why"])
+    assert len(set(whys)) == 8 and "not_in_transformers" in whys[5] and "speech" in whys[3]
+    listed[:] = good * 3 + bad
+    assert len(find("a")["found"]) == 8 and find("a")["other"] == []
+    listed[:] = [hub_model("x/gemma-4-b"), hub_model("x/gemma-3-b"), hub_model("x/gemma3")]
+    assert [m["name"] for m in find("Gemma 3")["found"]] == ["x/gemma-3-b", "x/gemma3", "x/gemma-4-b"]
+    for link in ("https://huggingface.co/google/gemma-3n-E4B-it", "huggingface.co/google/gemma-3n-E4B-it/tree/main?x=1", "https://hf.co/google/gemma-3n-E4B-it#use"):
+        find(link)
+        assert asked[-1]["search"] == "google/gemma-3n-E4B-it"
 
 
 def test_search_without_internet(site, monkeypatch):
@@ -487,26 +504,69 @@ def test_steps_are_told_in_order(tmp_path):
     assert shares == sorted(shares) and shares[0] == 0 and shares[-1] == pytest.approx(1)
 
 
-def test_download_counts_bytes(monkeypatch):
+def test_download_counts_bytes(monkeypatch, tmp_path):
     import huggingface_hub
     from types import SimpleNamespace as N
     from layersmith.view import loading
-    from layersmith.view.loading import _fetch
     file = lambda name, size, new=True: N(filename=name, file_size=size, will_download=new)
-    asked, told = [], []
+    asked, told, index = [], [], tmp_path / "index.json"
+    one, two = "model.safetensors-00001-of-00002.safetensors", "model.safetensors-00002-of-00002.safetensors"          # named as in Qwen3.5
+    index.write_text(json.dumps({"weight_map": {"a": one, "b": one, "c": two}}))
 
     def download(name, dry_run=False, allow_patterns=None, tqdm_class=None):
         if dry_run:
-            return [file("model-00001-of-00002.safetensors", 100), file("model-00002-of-00002.safetensors", 50, False), file("pytorch_model.bin", 900),
-                    file("onnx/model.safetensors", 70)]
+            return [file("model.safetensors.index.json", 1), file(one, 100), file(two, 50, False), file("pytorch_model.bin", 900), file("consolidated.safetensors", 150)]
         asked.extend(allow_patterns)
         net, disk, files = (tqdm_class(total=0, unit=u, disable=True) for u in ("B", "B", "it"))
         net.update(60), disk.update(10), files.update(1), disk.update(90), net.update(60)
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda name, f: str(index))
     monkeypatch.setattr(loading, "_need", lambda name: None)
-    _fetch("some/model", lambda *a: told.append(a))
-    assert asked == ["model-00001-of-00002.safetensors"]
+    loading._fetch("some/model", lambda *a: told.append(a))
+    assert asked == [one]
     assert [t[1] for t in told] == [0, 60, 60, 100, 100, 100] and {(t[0], t[2]) for t in told} == {("download", 100)}
+
+
+@pytest.mark.skipif(tf.__version__.startswith("4."), reason="transformers 4 needs a restart")
+def test_library_installed_later_is_found_without_a_restart(monkeypatch, tmp_path):
+    import sys
+    import types
+    from functools import lru_cache
+    from transformers.utils import import_utils
+    from layersmith.view.loading import _look_again
+    here = lru_cache(lambda: (tmp_path / "made_up_lib.py").exists())
+    monkeypatch.setattr(import_utils, "is_made_up_available", here, raising=False)
+    monkeypatch.syspath_prepend(tmp_path)
+    file = tmp_path / "modeling_made_up.py"
+    file.write_text("if is_made_up_available():\n    import made_up_lib\n")
+    loaded = types.ModuleType("transformers.models.made_up")
+    loaded.__file__, loaded.is_made_up_available = str(file), here
+    monkeypatch.setitem(sys.modules, loaded.__name__, loaded)
+
+    def make():
+        if not here():
+            raise ImportError("\nNeeds made_up. Please note that you may need to restart your runtime after installation.\n")
+        return loaded.made_up_lib.answer
+    with pytest.raises(ImportError, match="^Needs made_up. Then add the model again.$"):
+        _look_again(make)
+    (tmp_path / "made_up_lib.py").write_text("answer = 42")
+    assert _look_again(make) == 42
+
+
+def test_picture_models_are_opened_by_name(tmp_path):
+    text = dict(BASE, model_type="mistral", num_key_value_heads=2, head_dim=16)
+    seen = dict(model_type="pixtral", hidden_size=64, intermediate_size=96, num_hidden_layers=1, num_attention_heads=4, head_dim=16)
+    m = tf.AutoModelForImageTextToText.from_config(tf.Mistral3Config(text_config=text, vision_config=seen))
+    m.save_pretrained(tmp_path / "vl")
+    d = inspect_model(str(tmp_path / "vl"))
+    assert len(d["blocks"]) == 3 and outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
+
+
+def test_the_part_that_joins_pictures_and_text_is_not_the_model():
+    text = dict(BASE, model_type="mistral", num_key_value_heads=2, head_dim=16, pad_token_id=0)
+    seen = dict(hidden_size=64, intermediate_size=96, num_hidden_layers=5, num_attention_heads=4)
+    m = tf.AutoModelForImageTextToText.from_config(tf.Idefics2Config(text_config=text, vision_config=seen, image_token_id=5))
+    assert len(inspect_model(m)["blocks"]) == 3
 
 
 def test_one_model_at_a_time_and_progress(site):
@@ -572,5 +632,5 @@ def test_missing_library_is_told_before_the_download(monkeypatch):
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name: None)
     monkeypatch.setattr(tf.AutoModelForCausalLM, "from_config", missing)
-    with pytest.raises(ImportError, match="timm library. Nothing was downloaded yet"):
+    with pytest.raises(ImportError, match="timm library.*Nothing was downloaded yet"):
         _fetch("some/model", lambda *a: None)

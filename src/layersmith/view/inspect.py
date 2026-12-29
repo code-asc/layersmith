@@ -121,7 +121,7 @@ def _find_blocks(model):
     for name, m in model.named_modules():
         if not isinstance(m, nn.ModuleList) or len(m) == 0:
             continue
-        if re.search(r"vision|visual|audio|expert", name):
+        if re.search(r"vision|visual|image|audio|speech|expert|connector|perceiver|resampler|projector", name):
             continue
         if len(list(m[0].children())) < 2:
             continue

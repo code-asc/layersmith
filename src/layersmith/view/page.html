@@ -19,12 +19,16 @@ a.btn{text-decoration:none;color:inherit}
 #add{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}#find{position:relative}
 #hits{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:440px;max-width:calc(100vw - 32px);max-height:min(420px,60vh);overflow:auto;background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:5px}
 #hits>p{margin:0;padding:7px 9px;color:var(--soft);font-size:12.5px}#hits [role=option]{padding:7px 9px;border-radius:6px;cursor:pointer;overflow-wrap:anywhere}#hits [role=option] small{display:block;color:var(--soft);font-size:12.5px}
+#other div{padding:7px 9px;color:var(--soft);overflow-wrap:anywhere}#other small{display:block;font-size:12.5px}#other p{margin:5px 0 0;padding:8px 9px 3px;border-top:1px solid var(--line);font-size:12.5px;color:var(--soft)}
 #hits [aria-selected=true]{background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)}#hits em{font-style:normal;color:var(--hi)}
 #add input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:min(270px,calc(100vw - 150px));box-sizing:border-box}
 .opt[draggable=true]{cursor:grab}.bar>#set{display:grid;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px 14px;background:var(--panel);justify-items:start}
 #set h2{margin:0}#set p{margin:0;max-width:75ch}#set .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#set details{margin:0}#set details .row{margin-top:8px}
 #set input{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:260px;max-width:70vw}
-#set code{font:13px ui-monospace,Menlo,monospace}#set a{color:inherit}#setsay.bad{color:var(--hi)}#given{display:grid;gap:6px}
+#set code{font:13px ui-monospace,Menlo,monospace}#set a{color:inherit}#setsay.bad{color:var(--hi)}:root{--ok:#0b7a4b;--okbg:#e4f5ec}:root[data-theme=dark]{--ok:#6fdcaa;--okbg:#15372a}
+.isset{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border:1px solid var(--ok);background:var(--okbg);border-radius:8px;padding:8px 12px}.isset b{color:var(--ok)}.isset b::before,#setbtn.has::after{content:"\2713";font-weight:700;margin-right:7px}.isset .btn{padding:3px 10px}
+#setbtn.has{border-color:var(--ok);background:var(--okbg);color:var(--ok);font-weight:600}#setbtn.has::after{margin:0 0 0 7px}
+#given{display:grid;gap:6px}
 #saver{position:relative}#saver .btn::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
 #savemenu{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:270px;background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:5px}
 #savemenu>*{display:block;width:100%;box-sizing:border-box;text-align:left;border:0;background:none;color:inherit;text-decoration:none;padding:7px 10px;border-radius:6px;cursor:pointer}#savemenu>:hover,#savemenu>:focus{background:var(--panel)}#savemenu small{display:block;color:var(--soft);font-size:12.5px}
@@ -126,12 +130,13 @@ paint();OS.addEventListener("change",paint);
   <button data-v="all">Whole model</button><button data-v="attn">Attention</button><button data-v="mlp">MLP</button><button data-v="diff">Differences</button><button data-v="blocks">Blocks</button><button data-v="stats">Stats</button></div>
   <span id="saver"><button class="btn" id="savebtn" aria-haspopup="menu" aria-expanded="false" aria-controls="savemenu">Save</button>
    <div id="savemenu" role="menu" aria-label="Save" hidden><button id="save" role="menuitem" tabindex="-1" hidden>Picture<small>The drawing you see now</small></button><a id="page" role="menuitem" tabindex="-1" href="/download" hidden>Page<small>Everything in one file you can send</small></a></div></span>
-  <form id="add" hidden><label for="addname">Add from Hugging Face</label><span id="find"><input id="addname" type="text" placeholder="Search models, e.g. qwen3" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" required><div id="hits" hidden><p id="hint" role="status"></p><div id="list" role="listbox" aria-label="Models on Hugging Face"></div></div></span><button class="btn">Add model</button></form>
+  <form id="add" hidden><label for="addname">Add from Hugging Face</label><span id="find"><input id="addname" type="text" placeholder="Search models, e.g. qwen3" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" required><div id="hits" hidden><p id="hint" role="status"></p><div id="list" role="listbox" aria-label="Models on Hugging Face"></div><div id="other"></div></div></span><button class="btn">Add model</button></form>
   <button class="btn" id="setbtn" aria-expanded="false" aria-controls="set" hidden>Settings</button>
   <div class="seg" role="group" aria-label="Colours" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div></div>
  <section id="set" aria-label="Settings" hidden>
   <h2>Settings for this session</h2>
   <p><b>Only valid for this session.</b> What you enter is used when you add a model. It stays in memory on this computer and is gone when layersmith stops. It is not written to a file or to a saved page.</p>
+  <div id="tokenset" role="status"></div>
   <form class="row" id="tokenform" method="post"><label for="tokenval"><code>HF_TOKEN</code></label><input id="tokenval" type="password" placeholder="hf_..." autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required><button class="btn">Use for this session</button></form>
   <p>Needed for gated models, such as Llama and Gemma. Accept the terms on the model's page first, then <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">make a token with read access</a>.</p>
   <details><summary>Set another variable</summary><form class="row" id="varform" method="post"><input id="varname" placeholder="NAME" aria-label="Variable name" autocomplete="off" spellcheck="false" required><input id="varval" type="password" placeholder="value" aria-label="Variable value" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required><button class="btn">Use for this session</button></form>
@@ -344,29 +349,35 @@ function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;o
  const many=M.length>1;order.forEach(n=>drags(id("chips").querySelector(`[data-m="${n}"]`),n));id("chips").hidden=id("only").parentElement.hidden=document.querySelector("[data-v=diff]").hidden=!many;if(!many&&view==="diff")view="all"}
 if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hidden=false;
  const panel=on=>{id("set").hidden=!on;id("setbtn").setAttribute("aria-expanded",on)},tell=(t,bad)=>{const s=id("setsay");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t};
- const settings=async(q,done)=>{try{const r=await fetch("/settings",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)}),d=await r.json();
+ let token=false;const settings=async(q,done)=>{try{const r=await fetch("/settings",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify(q)}),d=await r.json();
    if(d.error){tell(d.error,true);return false}
-   id("given").replaceChildren(...d.names.map(n=>{const e=$("div","row"),b=$("button","btn","Forget");b.setAttribute("aria-label","Forget "+n);b.onclick=()=>settings({name:n,value:null},n+" was forgotten.");e.append($("code","",n),$("span","","is set for this session"),b);return e}));
-   tell(done||(d.token&&!d.names.includes("HF_TOKEN")?"HF_TOKEN is already set in your environment. You only need to enter one here to use a different one.":""));return true}
+   const mine=d.names.includes("HF_TOKEN");token=mine||d.token;
+   id("setbtn").classList.toggle("has",token);id("setbtn").textContent=token?"Settings: token set":"Settings";
+   id("tokenval").placeholder=mine?"Enter another one to replace it":"hf_...";
+   const row=(n,t,forget)=>{const e=$("div","isset");e.append($("b","",n+t));if(forget){const b=$("button","btn","Forget");b.setAttribute("aria-label","Forget "+n);b.onclick=()=>settings({name:n,value:null},n+" was forgotten.");e.append(b)}return e};
+   id("tokenset").replaceChildren(...(mine?[row("HF_TOKEN"," is set for this session",true)]:d.token?[row("HF_TOKEN"," is already set on this computer")]:[]));
+   id("given").replaceChildren(...d.names.filter(n=>n!=="HF_TOKEN").map(n=>row(n," is set for this session",true)));
+   tell(done||"");return true}
   catch(x){tell("The local server did not answer. Is your notebook or terminal still running?",true);return false}};
  id("setbtn").onclick=()=>{const on=id("set").hidden;panel(on);if(on)settings({})};
- id("tokenform").onsubmit=async e=>{e.preventDefault();const f=id("tokenval"),v=f.value;f.value="";if(await settings({name:"HF_TOKEN",value:v},"HF_TOKEN is set. Now add your model."))say("")};
- id("varform").onsubmit=async e=>{e.preventDefault();const n=id("varname"),f=id("varval"),v=f.value;f.value="";if(await settings({name:n.value.trim(),value:v},n.value.trim()+" is set."))n.value=""};
+ id("tokenform").onsubmit=async e=>{e.preventDefault();const f=id("tokenval"),v=f.value;f.value="";if(await settings({name:"HF_TOKEN",value:v},"You can add your model now."))say("")};
+ id("varform").onsubmit=async e=>{e.preventDefault();const n=id("varname"),f=id("varval"),v=f.value;f.value="";if(await settings({name:n.value.trim(),value:v},""))n.value=""};
  const say=(t,bad)=>{const s=id("say");s.textContent=t;s.className=bad?"bad":"";s.hidden=!t};
  // ---- search Hugging Face while typing
- const box_=id("addname"),hits=id("hits"),list=id("list"),HELP="Type part of a name to search the text models on Hugging Face, most downloaded first.";let asked=0,wait=0,at=-1;
+ const box_=id("addname"),hits=id("hits"),list=id("list"),HELP="Type part of a name, like gemma or qwen3, or paste a link from Hugging Face.";let asked=0,wait=0,at=-1;
  const many=x=>x>=1e6?(x/1e6).toFixed(1)+"M":x>=1e3?Math.round(x/1e3)+"K":String(x),opened=on=>{hits.hidden=!on;box_.setAttribute("aria-expanded",on);if(!on){at=-1;box_.removeAttribute("aria-activedescendant")}};
  const mark=n=>{const o=[...list.children];if(!o.length)return;at=(n+o.length)%o.length;o.forEach((e,i)=>e.setAttribute("aria-selected",i===at));o[at].scrollIntoView({block:"nearest"});box_.setAttribute("aria-activedescendant",o[at].id)};
  const take=m=>{asked++;clearTimeout(wait);box_.value=m.name;opened(false);box_.focus();opened(false);
-  say(m.name+(m.size?` is a download of about ${bytes(m.size)}. `:" is picked. ")+(m.large?"That is more than the memory of this computer, so it will probably not load. ":"")+(m.gated?"It needs a token, which you can enter under Settings. ":"")+"Click Add model to load it.",m.large)};
- const search=async()=>{const text=box_.value.trim(),n=++asked;list.replaceChildren();at=-1;opened(true);
+  say(m.name+(m.size?` is a download of about ${bytes(m.size)}. `:" is picked. ")+(m.large?"That is more than the memory of this computer, so it will probably not load. ":"")+(m.gated?token?"It will use your token. ":"It needs a token, which you can enter under Settings. ":"")+"Click Add model to load it.",m.large)};
+ const search=async()=>{const text=box_.value.trim(),n=++asked;list.replaceChildren();id("other").replaceChildren();at=-1;opened(true);
   if(text.length<2){id("hint").textContent=HELP;return}
   id("hint").textContent="Searching Hugging Face…";
   try{const r=await fetch("/search",{method:"POST",headers:{"Content-Type":"application/json","X-Layersmith":SERVER},body:JSON.stringify({text})}),d=await r.json();if(n!==asked)return;
    if(d.error){id("hint").textContent=d.error;return}
-   id("hint").textContent=d.found.length?"From Hugging Face. Pick one, then click Add model.":"No text model that layersmith can load matches this. Check the spelling, or type a full name.";
+   id("hint").textContent=d.found.length?"From Hugging Face, most downloaded first. Pick one, then click Add model.":d.other.length?`There are models for “${text}”, but layersmith cannot open these:`:`Nothing on Hugging Face matches “${text}”. Check the spelling, or try fewer words.`;
+   if(d.other.length){if(d.found.length)id("other").append($("p","","These match too, but cannot be opened:"));d.other.forEach(m=>{const e=$("div","",m.name);e.append($("small","",m.why));id("other").append(e)})}
    d.found.forEach((m,i)=>{const o=$("div"),s=$("small","",[m.size&&bytes(m.size)+" to download",many(m.downloads)+" downloads"].filter(Boolean).join(", "));o.id="hit"+i;o.setAttribute("role","option");o.setAttribute("aria-selected",false);
-    if(m.gated)s.append(", ",$("em","","needs a token"));if(m.large)s.append(", ",$("em","","too big for this computer"));
+    if(m.gated)s.append(", ",token?"uses your token":$("em","","needs a token"));if(m.large)s.append(", ",$("em","","too big for this computer"));
     o.append($("div","",m.name),s);o.onmousedown=e=>e.preventDefault();o.onclick=()=>take(m);o._m=m;list.append(o)})}
   catch(x){if(n===asked)id("hint").textContent="The local server did not answer. Is your notebook or terminal still running?"}};
  box_.oninput=()=>{asked++;clearTimeout(wait);wait=setTimeout(search,250)};box_.onfocus=()=>{if(hits.hidden)search()};box_.onblur=()=>{clearTimeout(wait);asked++;opened(false)};
@@ -393,9 +404,10 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
    break}
   id("job").hidden=true;addbtn.disabled=false};
  const start=name=>{tucked=fetched=false;drawn="";show({id:"",name,step:"start",seconds:0})};
- id("add").onsubmit=async e=>{e.preventDefault();clearTimeout(wait);asked++;opened(false);const name=box_.value.trim();addbtn.disabled=true;start(name);
+ id("add").onsubmit=async e=>{e.preventDefault();clearTimeout(wait);asked++;opened(false);const name=box_.value.trim().replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#\s]+\/[^/?#\s]+).*$/,"$4");box_.value=name;addbtn.disabled=true;start(name);
   try{const d=await ask("/add",{name});if(d.error){id("job").hidden=true;say(d.error,true);addbtn.disabled=false}else follow()}
   catch(x){id("job").hidden=true;addbtn.disabled=false;say("The local server did not answer. Is your notebook or terminal still running?",true)}};
+ settings({});
  // opened or reloaded while a model loads: pick it up again
  ask("/progress").then(j=>{if(j.state==="working"){start(j.name);follow()}else if(j.models>M.length)location.reload()}).catch(()=>{})}
 id("sizes").checked=START.sizes;M.slice().forEach(add);

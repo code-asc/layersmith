@@ -1,0 +1,102 @@
+import html
+import json
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+import torch.nn as nn
+
+from .inspect import inspect_model
+from .server import serve
+
+_PAGE = Path(__file__).with_name("page.html")
+_PARTS = {"all": "all", "attention": "attn", "mlp": "mlp"}
+
+
+def _render(data, start, token=None):
+    js = lambda x: json.dumps(x, ensure_ascii=False).replace("</", "<\\/")
+    page = _PAGE.read_text(encoding="utf-8")
+    return page.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
+
+
+def _load(name, label=None):
+    from transformers import AutoModelForCausalLM
+    model = AutoModelForCausalLM.from_pretrained(name, dtype="auto")
+    return inspect_model(model, label or name.rstrip("/").split("/")[-1])
+
+
+def _in_notebook():
+    try:
+        from IPython import get_ipython
+        return get_ipython() is not None and "IPKernelApp" in get_ipython().config
+    except Exception:
+        return False
+
+
+def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, save=None, height=900):
+    """Draw the architecture of one or more Hugging Face models side by side.
+
+    models     loaded models or Hugging Face names, as a list or as {"your name": model}
+    picture    show a still picture
+    localhost  open it in your browser from a small server on this computer
+    port       port for localhost (default 8765, or the next free one)
+    part       "all", "attention" or "mlp"
+    block      which block to show first
+    sizes      also show the size of the result after each step
+    save       also write a file: .png, .svg or .pdf for a picture, .html for the page
+    height     height of the notebook view in pixels
+
+    With neither picture nor localhost you get the interactive view under the notebook cell.
+    """
+    if picture and localhost:
+        raise ValueError("Choose picture=True or localhost=True, not both.")
+    if port is not None and not localhost:
+        raise ValueError("port only works together with localhost=True.")
+    if part not in _PARTS:
+        raise ValueError('part must be "all", "attention" or "mlp".')
+    kind = Path(save).suffix.lower() if save else None
+    if save and kind not in (".png", ".svg", ".pdf", ".html"):
+        raise ValueError("save must end in .png, .svg, .pdf or .html.")
+    if isinstance(models, (nn.Module, str)):
+        models = [models]
+    pairs = list(models.items()) if isinstance(models, dict) else [(None, m) for m in models]
+    if not pairs:
+        raise ValueError("Give at least one model.")
+    data = [_load(m, name) if isinstance(m, str) else inspect_model(m, name) for name, m in pairs]
+    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes)}
+
+    notebook = _in_notebook()
+    if save and kind == ".html":
+        Path(save).write_text(_render(data, start), encoding="utf-8")
+    if picture or kind in (".png", ".svg", ".pdf"):
+        from .picture import _figure, picture_bytes
+        fig = _figure(data, start["view"], start["block"], start["sizes"])
+        if kind in (".png", ".svg", ".pdf"):
+            fig.savefig(save, dpi=200)
+        elif not notebook:
+            save = "layersmith.png"
+            fig.savefig(save, dpi=200)
+        if picture and notebook:
+            from IPython.display import Image, display
+            display(Image(data=picture_bytes(fig), width=int(fig.get_figwidth() * 100)))
+    if save:
+        print(f"Saved {Path(save).resolve()}")
+    if picture or (save and not notebook and not localhost):
+        return
+
+    if notebook and not localhost:
+        from IPython.display import display
+        frame = (f'<iframe srcdoc="{html.escape(_render(data, start), quote=True)}" '
+                 f'style="width:100%;height:{int(height)}px;border:0"></iframe>')
+        display({"text/html": frame, "text/plain": "layersmith view"}, raw=True)
+        return
+    _, address = serve(data, start, _render, _load, port)
+    print(f"Open {address}")
+    webbrowser.open(address)
+    if not notebook and not hasattr(sys, "ps1"):      # a script would end and take the server with it
+        print("Press Ctrl+C to stop.")
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass

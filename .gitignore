@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Built packages
+build/
+dist/
+*.whl
+
+# Environments and secrets
+.venv/
+.env
+
+# Tests and notebooks
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Downloaded or exported models
+*.safetensors
+*.onnx
+
+# macOS
+.DS_Store

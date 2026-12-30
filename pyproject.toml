@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "layersmith"
-version = "0.14.0"
+version = "0.15.0"
 description = "Compare how Hugging Face language models are built, side by side: attention, MLP, parameters and memory of every layer."
 dynamic = ["readme"]
 license = "MIT"

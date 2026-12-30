@@ -49,6 +49,20 @@ def test_family_is_drawn_and_checked(family):
     assert d["check"]["ok"], d["check"]["wrong"]
     assert sum(len(g["idx"]) for g in d["groups"]) == 4
     adds_up(d, model)
+    has_code(d)
+
+
+def has_code(d):
+    """The code of every kind of block is there, and some of it ran."""
+    assert len(d["code"]["groups"]) == len(d["groups"])
+    for g in d["code"]["groups"]:
+        block = next(p for p in g if p["section"] == "block")
+        assert block["used"] > 0
+        assert any(p["section"] == "attn" for p in g)
+        for p in g:
+            piece = d["code"]["pieces"][p["key"]]
+            assert piece["public"] and piece["text"] and p["used"] <= p["total"]
+            assert not p["quiet"] or 1 <= p["quiet"][0] <= p["quiet"][-1] <= piece["text"].count("\n") + 1
 
 
 def boxes(rows):

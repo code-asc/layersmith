@@ -81,6 +81,8 @@ def write(name, models, title, about, heading, tip, view="all"):
             f'<meta property="og:title" content="{title}">\n<meta property="og:description" content="{about}">\n<meta property="og:url" content="{url}">\n'
             f'<meta property="og:type" content="website">\n<meta property="og:image" content="{SITE}social-preview.png">\n<meta name="twitter:card" content="summary_large_image">\n')
     if name == "index.html":
+        # shows Google Search Console that this site is ours; it has to stay
+        meta += '<meta name="google-site-verification" content="XAvJQuakV_WRV6FM-NQkFBHFc8xRVMWlTI9DpC-JW-g" />\n'
         meta += '<script type="application/ld+json">' + json.dumps({
             "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "layersmith", "description": WHAT, "url": SITE,
             "image": SITE + "social-preview.png", "applicationCategory": "DeveloperApplication", "operatingSystem": "Windows, macOS, Linux",

@@ -45,9 +45,5 @@ replacement = '\1https://code-asc.github.io/layersmith/'
 pattern = '\]\(LICENSE\)'
 replacement = '](https://github.com/code-asc/layersmith/blob/main/LICENSE)'
 
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = '(pip install|uv add) git\+https://github\.com/code-asc/layersmith'
-replacement = '\1 layersmith'
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/layersmith"]

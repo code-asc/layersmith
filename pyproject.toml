@@ -5,15 +5,19 @@ build-backend = "hatchling.build"
 [project]
 name = "layersmith"
 version = "0.14.0"
-description = "Look at how Hugging Face language models are built, side by side."
+description = "Compare how Hugging Face language models are built, side by side: attention, MLP, parameters and memory of every layer."
 dynamic = ["readme"]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["torch>=2.4", "transformers>=4.57", "matplotlib>=3.7", "tqdm>=4.60"]
-keywords = ["llm", "transformers", "architecture", "visualization", "huggingface"]
+keywords = ["llm", "transformers", "architecture", "visualization", "huggingface", "attention", "pytorch", "deep-learning", "model-comparison", "parameters", "pruning"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Framework :: Jupyter",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Visualization",
 ]

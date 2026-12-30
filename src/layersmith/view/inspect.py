@@ -210,6 +210,8 @@ def _repeats(same):
     kinds = {i: same.count(i) for i in dict.fromkeys(same)}
     if len(kinds) == len(same):
         return None
+    if len(kinds) == 1:
+        return f"only one block, used {len(same)} times"
     times = set(kinds.values())
     return f"only {len(kinds)} different ones" + (f", each used {times.pop()} times" if len(times) == 1 else "")
 

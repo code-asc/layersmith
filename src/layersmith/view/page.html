@@ -411,8 +411,8 @@ function asBlock(V,g){
   const title=r.rows?r.k==="attn"?"Attention":"MLP":r.d.title||r.d.op||"Step",{part,way}=partOf(i,r);
   if(!part)return e.append($("div","src bare",title));
   if(part.section==="block")return e.append(piece(i,part,"|"+n,title,"written in the block itself"));
-  e.append(piece(i,part,"|"+n,title,way,d=>{const own=M[i].code.groups[pick[i]].filter(p=>p!==part&&(p.by||p.paths).some(x=>p.by&&x===way||x.startsWith(way+".")));
-   if(own.length){const b=$("div","uses");b.append($("small","","It uses"));own.forEach(p=>b.append(piece(i,p,"|"+n+"+",null,p.by?"function":[...new Set(p.paths.filter(x=>x.startsWith(way+".")).map(x=>x.slice(way.length+1)))].slice(0,4).join(", "))));d.append(b)}}))}))}
+  const step=piece(i,part,"|"+n,title,way,d=>{const own=M[i].code.groups[pick[i]].filter(p=>p!==part&&(p.by||p.paths).some(x=>p.by&&x===way||x.startsWith(way+".")));
+   if(own.length){const b=$("div","uses");b.append($("small","","It uses"));own.forEach(p=>b.append(piece(i,p,"|"+n+"+",null,p.by?"function":[...new Set(p.paths.filter(x=>x.startsWith(way+".")).map(x=>x.slice(way.length+1)))].slice(0,4).join(", "))));d.append(b)}});step.dataset.w=way;e.append(step)}))}
 // the code behind one step of the block, and the name of the layer it belongs to
 function partOf(i,r){const m=M[i],G=m.code.groups[pick[i]],root=m.path+"."+m.groups[pick[i]].idx[0]+".",at=w=>G.find(p=>p.section!=="functions"&&p.paths.includes(w));
  const ways=(r.rows?r.rows.map(x=>x.d):[r.d]).flatMap(d=>d&&d.pair?d.pair:[d]).flatMap(d=>d&&d.info||[]).filter(x=>x.path.startsWith(root)).map(x=>x.path.slice(root.length).split(":")[0].split("."));
@@ -427,8 +427,8 @@ function partOf(i,r){const m=M[i],G=m.code.groups[pick[i]],root=m.path+"."+m.gro
 function codeOf(i,infos){const m=M[i],G=m.code&&m.code.groups[pick[i]];if(!G)return null;const root=m.path+"."+m.groups[pick[i]].idx[0];
  for(const x of infos||[]){if(x.path!==root&&!x.path.startsWith(root+"."))continue;const way=x.path.slice(root.length+1).split(":")[0];const at=w=>G.find(p=>p.section!=="functions"&&p.paths.includes(w)),p=at(way);
   // a plain layer such as Linear says little: show the part that uses it
-  if(p)return (p.section==="torch"||m.code.pieces[p.key].where.endsWith("pytorch_utils.py"))&&at(way.split(".").slice(0,-1).join("."))||p}return null}
-function showCode(i,part){const k=partKey(i,part);view="code";draw();const up=[...main.querySelectorAll("details")],home=up.find(d=>d.dataset.p===k);if(!home&&codeAs==="block")up.filter(d=>!d.parentElement.closest("details")).forEach(d=>d.fill());
+  if(!p)continue;const up=way.split(".").slice(0,-1).join("."),holder=way.includes(".")&&(p.section==="torch"||m.code.pieces[p.key].where.endsWith("pytorch_utils.py"))&&at(up);return holder?{part:holder,way:up}:{part:p,way}}return null}
+function showCode(i,{part,way}){const k=partKey(i,part);view="code";draw();const up=[...main.querySelectorAll("details")],home=up.find(d=>d.dataset.p===k&&d.dataset.w===way)||up.find(d=>d.dataset.p===k);if(!home&&codeAs==="block")up.filter(d=>!d.parentElement.closest("details")).forEach(d=>d.fill());
  const d=home||[...main.querySelectorAll("details")].find(d=>d.dataset.p===k);if(d){for(let x=d;x;x=x.parentElement.closest("details"))x.open=true;d.scrollIntoView({block:"center"});d.querySelector("summary").focus({preventScroll:true})}}
 // ---- how much memory it takes to run, for a length and batch you pick
 const est={tokens:8000,batch:1,bits:16},bytes=x=>x>=1e9?(x/1e9).toFixed(1)+" GB":x>=1e6?(x/1e6).toFixed(0)+" MB":(x/1e3).toFixed(0)+" KB";

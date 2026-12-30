@@ -1265,3 +1265,8 @@ def test_the_model_is_put_back_after_an_error():
 def test_blocks_that_differ_are_not_called_repeated():
     d = inspect_model(llama(), "x")
     assert d["same"] is None and d["repeats"] is None
+
+
+def test_one_block_in_every_place():
+    d = inspect_model(repeated([0, 0, 0])[0], "x")
+    assert d["check"]["ok"] and d["repeats"] == "only one block, used 3 times"

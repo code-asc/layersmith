@@ -220,7 +220,7 @@ def _figure(data, part="all", block=0, sizes=False, theme="light", params=True, 
         same = len(m["groups"][picks[c]]["idx"]) - 1
         note = f"Block {blocks[c]}, " + ("not like any other" if not same and m["n"] > 1 else "same as the other " + str(
             same) if same == m["n"] - 1 else f"same as {same} other" + "s" * (same > 1))
-        words(mid, frame[0] + 10, [(f"× {m['n']} blocks", 13, True, False, INK)] + ([(note, 11, False, False, SOFT)] if m["n"] > 1 else []) + about(m, picks[c]))
+        words(mid, frame[0] + 10, [(f"× {m['n']} blocks" + (f", {len(set(m['same']))} different" if m.get("same") else ""), 13, True, False, INK)] + ([(note, 11, False, False, SOFT)] if m["n"] > 1 else []) + about(m, picks[c]))
         if part == "all":
             wire(mid, frame[0] - 7, frame[0] + 9)
             wire(mid, frame[1] - 8, frame[1] + 7)

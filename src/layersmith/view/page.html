@@ -180,6 +180,7 @@ const WHAT={
 "attn.rope":"Turns the vectors by an angle that depends on the token's position.",
 "attn.repeat":"Repeats the shared K and V heads so that every Q head has one to work with.",
 "attn.core":"Scores each token against the earlier ones, turns the scores into shares, and mixes the V vectors by those shares.",
+"attn.reuse":"Takes K and V that an earlier block already made, instead of making them again.",
 "attn.join":"Puts the heads back into one long vector.","attn.out":"Mixes what the heads found and returns to the token size.",
 "mlp.in":"Makes the vector wider. With a gate there are two layers side by side: one makes the values, the other decides how much of each passes.",
 "mlp.act":"Bends the values. Without this step the layers would act like one plain matrix.",
@@ -250,7 +251,7 @@ function drawing(){
    const m=$("div","map"),sq=$("div","sq"),arrow=(t,l,n)=>{const b=$("button","step",t);b.setAttribute("aria-label",l+" of "+M[i].name);b.disabled=n<0||n>=M[i].n;b.onclick=()=>go(n);return b};
    m.append(arrow("‹","Previous block",k-1));
    for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");t.title=`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k);t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
-   m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
+   m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));if((M[i].skipped||[]).length)w.append($("small","",`Not drawn: ${M[i].skipped.join(", ")}`));
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};

@@ -191,6 +191,8 @@ layersmith --help
 - Click a box to see what the step does, its name in the code and its sizes, for every model.
 - See how the heads share keys and values. Every small frame is one K, V head with the Q heads that use it, and the bold line
   counts them, such as **8 groups × 4 Q heads**.
+- See where attention changes inside a model. The title says if a block sees all earlier tokens or only the last ones, and a
+  block that takes K and V from an earlier block says which one, as in Gemma 3n and Gemma 4.
 - Click a square to look at another block. Orange squares are blocks built differently.
 - Put the models in the order you want: drag a model's name, or use the arrows next to it.
   In the other views, drag the names at the top.

@@ -828,3 +828,62 @@ def test_very_many_heads_are_drawn_in_part():
     s = _groups(128, 128)
     assert s["drawn"] == 48 and s["more"] == "and 80 more like these"
     assert _groups(96, 8)["drawn"] == 8 and _groups(71, 1)["drawn"] == 1 and _groups(64, 8)["drawn"] == 8
+
+
+# ---- attention that changes from block to block
+def gemma_with_shared_kv(kind):
+    small = dict(vocab_size=300, vocab_size_per_layer_input=300, hidden_size=64, hidden_size_per_layer_input=8, num_hidden_layers=6,
+                 num_attention_heads=4, num_key_value_heads=2, head_dim=16, sliding_window=2, num_kv_shared_layers=2,
+                 max_position_embeddings=256, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+                 layer_types=["sliding_attention", "full_attention"] * 3)
+    if kind == "Gemma3n":
+        return build(tf.Gemma3nTextConfig(**small, intermediate_size=[96] * 6, laurel_rank=4, activation_sparsity_pattern=[0.9] * 2 + [0.0] * 4))
+    if not hasattr(tf, "Gemma4TextConfig"):
+        pytest.skip("this transformers has no Gemma 4")
+    return build(tf.Gemma4TextConfig(**small, intermediate_size=96, global_head_dim=32))
+
+
+@pytest.mark.parametrize("kind", ["Gemma3n", "Gemma4"])
+def test_blocks_that_reuse_k_and_v(kind):
+    model = gemma_with_shared_kv(kind)
+    d = inspect_model(model, "x")
+    seen = {}
+    for g in d["groups"]:
+        rows = {r["k"]: r["d"] for part in g["rows"] if part["k"] == "attn" for r in part["rows"]}
+        order = [r["k"] for part in g["rows"] if part["k"] == "attn" for r in part["rows"]]
+        assert "core" in rows and "split" in rows["heads"] and "repeat" not in order[:order.index("reuse") if "reuse" in rows else 0]
+        for i in g["idx"]:
+            seen[i] = rows.get("reuse", {}).get("title"), rows["label"]["sub"]
+    assert [seen[i][0] for i in range(6)] == [None] * 4 + ["K, V reused from block 2", "K, V reused from block 3"]
+    assert [seen[i][1] for i in range(6)] == ["sees the last 2 tokens", "sees all earlier tokens"] * 3
+    assert [bool(k) for k, _ in d["memory"]["kv"]] == [True] * 4 + [False] * 2
+    built = {k: v for k, v, _ in d["facts"]["How it is built"]}
+    assert built["Position"] == "RoPE" and built["K, V reused"] == "in 2 of 6 blocks" and built["MLP"].startswith("GeGLU")
+    assert built["Attention reach"] == "3 blocks see last 2, 3 blocks see all" and "or" not in built["MLP"]
+    assert fact(d, "Sizes", "MLP inner size")[1] == 96
+    assert built["Parts not drawn"] == ("altup, laurel" if kind == "Gemma3n" else "none")
+    assert "pos" not in [r["k"] for r in d["pre"]]                  # the second embedding is not a position table
+
+
+def test_the_reach_is_what_the_model_really_looks_at():
+    model = gemma_with_shared_kv("Gemma3n")
+    model.set_attn_implementation("eager")
+    with torch.no_grad():
+        looks = model(input_ids=torch.arange(3, 10)[None], output_attentions=True, use_cache=False).attentions
+    d = inspect_model(model, "x")
+    near = {i: "last" in part["rows"][0]["d"]["sub"] for g in d["groups"] for part in g["rows"] if part["k"] == "attn" for i in g["idx"]}
+    assert [bool((a[0, :, -1, 0] == 0).all()) for a in looks] == [near[i] for i in range(6)]
+
+
+def test_no_reach_is_shown_without_a_window():
+    d = inspect_model(llama(), "x")
+    assert all("sees" not in (r["d"].get("sub") or "") for part in d["groups"][0]["rows"] if part["k"] == "attn" for r in part["rows"])
+
+
+@pytest.mark.skipif(not hasattr(tf, "Qwen4TextConfig"), reason="this transformers has no Qwen 4")
+def test_helper_parts_are_not_taken_for_attention():
+    from layersmith.view.inspect import _role
+
+    class Qwen4TextGatedResidual(torch.nn.Module):
+        pass
+    assert _role("attn_hyper_connection", Qwen4TextGatedResidual()) is None

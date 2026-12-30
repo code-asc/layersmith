@@ -1219,3 +1219,9 @@ def test_a_block_that_is_split_over_lists_is_not_called_checked():
     d = inspect_model(build(tf.XLMConfig(vocab_size=300, emb_dim=64, n_layers=2, n_heads=4, is_decoder=True)), "x")
     assert not d["check"]["ok"] and "attentions" in " ".join(d["check"]["wrong"])
     assert not any("Every step" in x for x in d["check"]["said"])
+
+
+def test_functions_know_which_layer_calls_them():
+    d = inspect_model(llama(), "x")
+    assert code_of(d, "apply_rotary_pos_emb")[1]["by"] == ["self_attn"]
+    assert code_of(d, "rotate_half")[1]["by"] == ["self_attn"]          # called by a function that the attention calls

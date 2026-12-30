@@ -31,10 +31,12 @@ def _forward(m):
 def _follow(model, blocks, wanted, files):
     """Runs 4 tokens and notes for each wanted block the lines that ran, and the functions that were called, by which layer."""
     seen, now, old = {i: (set(), {}) for i in wanted}, [None], sys.gettrace()
+    home = getattr(blocks[0], "home", None)     # the model itself runs the parts of its blocks, one after the other: follow all of it
+    seen[None] = set(), {}
     names = {i: {id(m): path for path, m in blocks[i].named_modules()} for i in wanted}
 
     def caller(frame):
-        while frame is not None:
+        while frame is not None and now[0] is not None:
             path = names[now[0]].get(id(frame.f_locals.get("self")))
             if path is not None:
                 return path
@@ -60,10 +62,13 @@ def _follow(model, blocks, wanted, files):
         sys.settrace(trace)
 
     def stop(i):
+        if home is not None:
+            now[0] = None
+            return
         sys.settrace(old)
         if i == max(wanted):
             raise _Enough
-    handles = []
+    handles = [home.register_forward_pre_hook(lambda m, a: start(None)), home.register_forward_hook(lambda m, a, o: sys.settrace(old))] if home else []
     for i in wanted:
         handles.append(blocks[i].register_forward_pre_hook(lambda m, a, i=i: start(i)))
         handles.append(blocks[i].register_forward_hook(lambda m, a, o, i=i: stop(i)))
@@ -81,6 +86,9 @@ def _follow(model, blocks, wanted, files):
             h.remove()
         for m in training:
             m.training = True
+    around = seen.pop(None)[0]
+    for lines, _ in seen.values():
+        lines |= around
     return seen
 
 
@@ -160,6 +168,12 @@ def _read_code(model, blocks, firsts, roles):
         uses = found[i] = []                    # [key, section, path]
         for path, m in blocks[i].named_modules():
             cls = type(m)
+            if not path and hasattr(m, "home"):         # there is no block to show, only the model that goes through its lists
+                forward, _ = _forward(m.home)
+                places.add(forward.__code__.co_filename)
+                own.add(forward.__code__)
+                uses.append([piece(f"home {id(forward.__code__)}", forward, f"{type(m.home).__name__}.forward", type(m.home).__module__), "block", ""])
+                continue
             if isinstance(m, (nn.ModuleList, nn.ModuleDict, nn.Identity)):
                 continue
             forward, replaced = _forward(m)

@@ -163,7 +163,7 @@ paint();OS.addEventListener("change",paint);
     <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label>
     <label class="opt" data-draw><input type="checkbox" id="params" checked>Show parameters</label>
     <span class="opt" data-draw id="in"><label for="bits">Size in memory</label> <select id="bits"><option value="0">as loaded</option><option value="32">in 32-bit</option><option value="16">in 16-bit</option><option value="8">in 8-bit</option><option value="4">in 4-bit</option></select></span>
-    <span class="opt" data-draw role="group" aria-label="Norm of each block">Norm of each block <label class="opt"><input type="checkbox" id="l1">L1</label> <label class="opt"><input type="checkbox" id="l2">L2</label></span></div></span>
+    <span class="opt" data-draw role="group" aria-label="Show for each block">Show for each block <label class="opt"><input type="checkbox" id="magnitude">Magnitude</label> <label class="opt"><input type="checkbox" id="l1">L1</label> <label class="opt"><input type="checkbox" id="l2">L2</label></span></div></span>
   <form id="add" hidden><label for="addname">Add from Hugging Face</label><span id="find"><input id="addname" type="text" placeholder="Search models, e.g. qwen3" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" required><div id="hits" hidden><p id="hint" role="status"></p><div id="list" role="listbox" aria-label="Models on Hugging Face"></div><div id="other"></div></div></span><button class="btn">Add model</button></form>
   <button class="btn" id="setbtn" aria-expanded="false" aria-controls="set" hidden>Settings</button>
   <div class="seg" role="group" aria-label="Colours" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div></div>
@@ -294,8 +294,8 @@ function drawing(){
    m.append(arrow("‹","Previous block",k-1));
    for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");hint(t,`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k)+"\n"+blockCost(i,n));t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
    m.append(sq,arrow("›","Next block",k+1));if(M[i].repeats)w.append($("small","warn",M[i].repeats));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
-   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`+normText(M[i].blocks[k]));const N=["l1","l2"].filter(x=>id(x).checked);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));const twin=M[i].same?M[i].same.flatMap((x,n)=>x===M[i].same[k]&&n!==k?[n]:[]):[];if(twin.length)w.append($("small","warn",`the very same weights as block ${twin.join(", ")}`));else if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
-   if(N.length){const b=M[i].blocks[k];w.append($("small","n",b.l1==null?"no norm: some weights are packed or not finite":N.map(x=>`${x.toUpperCase()} norm ${norm(b[x])}`).join(", ")))}
+   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`+normText(M[i].blocks[k]));const N=["magnitude","l1","l2"].filter(x=>id(x).checked);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));const twin=M[i].same?M[i].same.flatMap((x,n)=>x===M[i].same[k]&&n!==k?[n]:[]):[];if(twin.length)w.append($("small","warn",`the very same weights as block ${twin.join(", ")}`));else if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
+   if(N.length){const b=M[i].blocks[k];w.append($("small","n",b.l1==null?"no norm: some weights are packed or not finite":N.map(x=>`${NAMES[x]} ${norm(b[x])}`).join(", ")))}
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};
@@ -351,13 +351,13 @@ const tip=id("tip"),big=x=>x>=1e9?(x/1e9).toFixed(2)+"B":x>=1e6?(x/1e6).toFixed(
 const pct=x=>x===0?"0%":x<.001?"under 0.1%":(x*100).toFixed(1)+"%",small=x=>String(+x.toPrecision(3));
 const hint=(e,t)=>{const show=()=>{tip.textContent=t;tip.hidden=false;const r=e.getBoundingClientRect(),w=tip.offsetWidth;tip.style.left=Math.max(4,Math.min(innerWidth-w-4,r.left+r.width/2-w/2))+"px";tip.style.top=Math.max(4,r.top-tip.offsetHeight-5)+"px"},hide=()=>{tip.hidden=true};
  e.onmouseenter=e.onfocus=show;e.onmouseleave=e.onblur=hide};
-const norm=x=>x>=1e4?big(x):x>=1e3?Math.round(x).toLocaleString("en"):x>=10?x.toFixed(1):small(x),normText=b=>b.l1==null?"":`\nL1 norm ${norm(b.l1)}, L2 norm ${norm(b.l2)}`;
+const norm=x=>x>=1e4?big(x):x>=1e3?Math.round(x).toLocaleString("en"):x>=10?x.toFixed(1):small(x),NAMES={magnitude:"Magnitude",l1:"L1 norm",l2:"L2 norm"},normText=b=>b.l1==null?"":"\n"+Object.entries(NAMES).map(([k,t])=>`${t} ${norm(b[k])}`).join(", ");
 const MEASURES=[
  {t:"Weights in each block",w:"A lower bar is a block that was made smaller, or built differently.",f:big,v:b=>b.attn+b.mlp+b.other,of:b=>b,parts:b=>[[b.other,"var(--p3)"],[b.mlp,"var(--p2)"],[b.attn,"var(--p1)"]]},
  {t:"How far each block moves a token",w:"The size of what the block adds, next to the size of the token coming in. Measured on 4 fixed test tokens, so read it as a hint. A block near 0 did almost nothing to them.",f:small,v:b=>b.move},
+ {t:"Magnitude of each block",w:"The L2 norm of every weight tensor in the block, added up: sum(torch.norm(p) for p in block.parameters()). A small norm layer can count as much as a large matrix here, so look at the grey part.",f:norm,v:b=>b.magnitude,of:b=>b.magnitude_parts,parts:b=>b.magnitude_parts?[[b.magnitude_parts.other,"var(--p3)"],[b.magnitude_parts.mlp,"var(--p2)"],[b.magnitude_parts.attn,"var(--p1)"]]:[]},
  {t:"L1 norm of each block",w:"All weights of the block added up without their sign. The colours show how much comes from each part. A block with fewer weights has a lower norm, so compare blocks of the same size.",f:norm,v:b=>b.l1,of:b=>b.l1_parts,parts:b=>b.l1_parts?[[b.l1_parts.other,"var(--p3)"],[b.l1_parts.mlp,"var(--p2)"],[b.l1_parts.attn,"var(--p1)"]]:[]},
  {t:"L2 norm of each block",w:"The root of the sum of all squared weights, so large weights count for more than in L1. The colours show which part causes it. A lot of grey means a few large numbers in the norm layers, not the attention or the MLP.",f:norm,v:b=>b.l2,of:b=>b.l2_parts,parts:b=>b.l2_parts?[["other","var(--p3)"],["mlp","var(--p2)"],["attn","var(--p1)"]].map(([k,c])=>[b.l2?b.l2_parts[k]**2/b.l2:0,c]):[]},
- {t:"L2 norms added up",w:"The L2 norm of every weight tensor in the block, added up, as in sum(torch.norm(p) for p in block.parameters()). A small norm layer can count as much as a large matrix here, so look at the grey part.",f:norm,v:b=>b.l2_sum,of:b=>b.l2_sum_parts,parts:b=>b.l2_sum_parts?[[b.l2_sum_parts.other,"var(--p3)"],[b.l2_sum_parts.mlp,"var(--p2)"],[b.l2_sum_parts.attn,"var(--p1)"]]:[]},
  {t:"Usual size of a weight",w:"The root mean square of the weight matrices. A block that stands out was trained, scaled or damaged differently.",f:small,v:b=>b.rms},
  {t:"Weights that are exactly zero",w:"Shows pruning that sets weights to zero but leaves the sizes as they are.",f:pct,v:b=>b.zeros,none:"No block has a noticeable share of zero weights."}];
 // which bar gets number 1, how the table is sorted, and if it is open
@@ -388,7 +388,7 @@ function perBlock(){
    under.setAttribute("aria-hidden",true);c.append(p,under,$("div","peak",even?`${q.f(hi)} in all ${B.length} blocks`:`Lowest: ${q.f(lo)} in block ${vals.indexOf(lo)}, highest: ${q.f(hi)} in block ${at}`));g.append(c)})}
  const d=$("details"),s=$("div","scroll"),t=$("table"),h=t.createTHead().insertRow(),b=t.createTBody();d.append($("summary","","Show these numbers as a table"),s);s.append(t);
  const or=f=>x=>x==null?"–":f(x),all=V.flatMap(i=>M[i].blocks.map((x,n)=>({i,n,x})));d.open=tabled;d.ontoggle=()=>{tabled=d.open};
- const COLS=[["Model",r=>M[r.i].name,x=>x],["Block",r=>r.n,x=>x],["Attention",r=>r.x.attn,big],["MLP",r=>r.x.mlp,big],["Other",r=>r.x.other,big],["L1 norm",r=>r.x.l1,or(norm)],["L2 norm",r=>r.x.l2,or(norm)],["L2 added up",r=>r.x.l2_sum,or(norm)],["Moves a token",r=>r.x.move,or(small)],["Weight size",r=>r.x.rms,or(small)],["Zero",r=>r.x.zeros,or(pct)]];
+ const COLS=[["Model",r=>M[r.i].name,x=>x],["Block",r=>r.n,x=>x],["Attention",r=>r.x.attn,big],["MLP",r=>r.x.mlp,big],["Other",r=>r.x.other,big],["Magnitude",r=>r.x.magnitude,or(norm)],["L1 norm",r=>r.x.l1,or(norm)],["L2 norm",r=>r.x.l2,or(norm)],["Moves a token",r=>r.x.move,or(small)],["Weight size",r=>r.x.rms,or(small)],["Zero",r=>r.x.zeros,or(pct)]];
  // click a heading: lowest first, then highest first, then back to the order of the model. What has no number stays at the end
  const rowsOf=()=>{const c=COLS[sorted.by];if(!c)return all;const cmp=(a,b)=>{const x=c[1](a),y=c[1](b);if(x==null||y==null)return (x==null)-(y==null);return (typeof x==="string"?x.localeCompare(y):x-y)*(sorted.down?-1:1)};return [...all].sort(cmp)};
  const fillTable=()=>{[...h.cells].slice(1).forEach((e,k)=>e.setAttribute("aria-sort",k!==sorted.by?"none":sorted.down?"descending":"ascending"));
@@ -474,7 +474,7 @@ function estimate(w){
    if(k)n.append($("span","","Together "+bytes(w+k)));if(m.longest&&m.longest<est.tokens)n.append($("span","",`Made for at most ${m.longest.toLocaleString("en")} tokens`));
    out.append($("div","",M[i].name),t,n)})};show()}
 // what you chose stays after a refresh, for as long as these models are open on localhost
-const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params","l1","l2"];let ready=false;
+const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params","l1","l2","magnitude"];let ready=false;
 function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,code:codeAs,rank,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
 function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
   const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
@@ -503,7 +503,7 @@ id("optbtn").onclick=()=>options(id("optmenu").hidden);id("opts").onkeydown=e=>{
 id("opts").addEventListener("focusout",e=>{if(e.relatedTarget&&!id("opts").contains(e.relatedTarget))options(false)});addEventListener("pointerdown",e=>{if(!id("opts").contains(e.target))options(false)});
 const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.t===theme);b.onclick=()=>{theme=b.dataset.t;try{localStorage.setItem("layersmith-theme",theme)}catch(e){}paint();themes()}});themes();
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
-sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes","params","bits","l1","l2"].forEach(k=>id(k).onchange=draw);
+sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes","params","bits","l1","l2","magnitude"].forEach(k=>id(k).onchange=draw);
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.dataset.v;draw();scrollTo(0,0)});
 function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));chip(i);several()}
 function chip(i){const m=M[i],e=$("span","opt"),l=$("label"),c=$("input");c.type="checkbox";c.checked=vis[i];c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);e.append(l);

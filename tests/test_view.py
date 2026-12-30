@@ -1379,6 +1379,8 @@ def test_norms_are_those_of_torch():
         assert got["l1_parts"]["attn"] == pytest.approx(torch.norm(attn, 1).item())
         assert got["l2_parts"]["attn"] == pytest.approx(torch.norm(attn, 2).item())
         assert sum(got["l1_parts"].values()) == pytest.approx(got["l1"])
+        assert got["l2_sum"] == pytest.approx(sum(torch.norm(p).item() for p in block.parameters()), rel=1e-5)
+        assert sum(got["l2_sum_parts"].values()) == pytest.approx(got["l2_sum"])
     assert d["blocks"][1]["l1_parts"]["mlp"] > 1.4 * d["blocks"][0]["l1_parts"]["mlp"]
 
 

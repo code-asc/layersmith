@@ -133,7 +133,10 @@ td.hi{background:var(--hibg)}td small{display:block;color:var(--hi);font-size:12
 .plot{display:flex;align-items:flex-end;gap:2px;height:84px;border-bottom:1px solid var(--line);margin-top:4px}
 .plot button{flex:1 1 0;min-width:0;max-width:24px;height:100%;border:0;padding:0;background:none;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-end;gap:2px}
 .plot button:hover,.plot button:focus-visible{background:color-mix(in srgb,var(--line) 25%,transparent)}
-.plot i{display:block;background:var(--p0);flex:none}.plot i:first-child{border-radius:3px 3px 0 0}
+.plot i{display:block;background:var(--p0);flex:none}.plot i:first-of-type{border-radius:3px 3px 0 0}
+.plot.ranked{height:98px}.plot b,.under span{font-size:10.5px;line-height:12px;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}.plot b{font-weight:600}
+.under{display:flex;gap:2px;color:var(--soft)}.under span{flex:1 1 0;min-width:0;max-width:24px;display:flex;justify-content:center}.rank{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 14px}.rank small{color:var(--soft);font-size:12.5px}
+th button{border:0;background:none;padding:0;font-weight:inherit;text-align:left;cursor:pointer;white-space:nowrap}th button::after{content:"\2195";margin-left:5px;color:var(--soft);font-weight:400}th[aria-sort=ascending] button::after{content:"\2191";color:var(--hi)}th[aria-sort=descending] button::after{content:"\2193";color:var(--hi)}
 .peak{color:var(--soft);font-size:12.5px;font-variant-numeric:tabular-nums}
 .keys{display:flex;flex-wrap:wrap;gap:2px 18px;color:var(--soft);font-size:12.5px;margin:0 0 6px}.keys i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
 .est{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:4px}.est label{display:inline-flex;gap:7px;align-items:center}
@@ -348,34 +351,51 @@ const tip=id("tip"),big=x=>x>=1e9?(x/1e9).toFixed(2)+"B":x>=1e6?(x/1e6).toFixed(
 const pct=x=>x===0?"0%":x<.001?"under 0.1%":(x*100).toFixed(1)+"%",small=x=>String(+x.toPrecision(3));
 const hint=(e,t)=>{const show=()=>{tip.textContent=t;tip.hidden=false;const r=e.getBoundingClientRect(),w=tip.offsetWidth;tip.style.left=Math.max(4,Math.min(innerWidth-w-4,r.left+r.width/2-w/2))+"px";tip.style.top=Math.max(4,r.top-tip.offsetHeight-5)+"px"},hide=()=>{tip.hidden=true};
  e.onmouseenter=e.onfocus=show;e.onmouseleave=e.onblur=hide};
-const norm=x=>x>=1e3?big(x):small(x),normText=b=>b.l1==null?"":`\nL1 norm ${norm(b.l1)}, L2 norm ${norm(b.l2)}`;
+const norm=x=>x>=1e4?big(x):x>=1e3?Math.round(x).toLocaleString("en"):x>=10?x.toFixed(1):small(x),normText=b=>b.l1==null?"":`\nL1 norm ${norm(b.l1)}, L2 norm ${norm(b.l2)}`;
 const MEASURES=[
  {t:"Weights in each block",w:"A lower bar is a block that was made smaller, or built differently.",f:big,v:b=>b.attn+b.mlp+b.other,of:b=>b,parts:b=>[[b.other,"var(--p3)"],[b.mlp,"var(--p2)"],[b.attn,"var(--p1)"]]},
  {t:"How far each block moves a token",w:"The size of what the block adds, next to the size of the token coming in. Measured on 4 fixed test tokens, so read it as a hint. A block near 0 did almost nothing to them.",f:small,v:b=>b.move},
  {t:"L1 norm of each block",w:"All weights of the block added up without their sign. The colours show how much comes from each part. A block with fewer weights has a lower norm, so compare blocks of the same size.",f:norm,v:b=>b.l1,of:b=>b.l1_parts,parts:b=>b.l1_parts?[[b.l1_parts.other,"var(--p3)"],[b.l1_parts.mlp,"var(--p2)"],[b.l1_parts.attn,"var(--p1)"]]:[]},
  {t:"L2 norm of each block",w:"The root of the sum of all squared weights, so large weights count for more than in L1. The colours show which part causes it. A lot of grey means a few large numbers in the norm layers, not the attention or the MLP.",f:norm,v:b=>b.l2,of:b=>b.l2_parts,parts:b=>b.l2_parts?[["other","var(--p3)"],["mlp","var(--p2)"],["attn","var(--p1)"]].map(([k,c])=>[b.l2?b.l2_parts[k]**2/b.l2:0,c]):[]},
+ {t:"L2 norms added up",w:"The L2 norm of every weight tensor in the block, added up, as in sum(torch.norm(p) for p in block.parameters()). A small norm layer can count as much as a large matrix here, so look at the grey part.",f:norm,v:b=>b.l2_sum,of:b=>b.l2_sum_parts,parts:b=>b.l2_sum_parts?[[b.l2_sum_parts.other,"var(--p3)"],[b.l2_sum_parts.mlp,"var(--p2)"],[b.l2_sum_parts.attn,"var(--p1)"]]:[]},
  {t:"Usual size of a weight",w:"The root mean square of the weight matrices. A block that stands out was trained, scaled or damaged differently.",f:small,v:b=>b.rms},
  {t:"Weights that are exactly zero",w:"Shows pruning that sets weights to zero but leaves the sizes as they are.",f:pct,v:b=>b.zeros,none:"No block has a noticeable share of zero weights."}];
+// which bar gets number 1, how the table is sorted, and if it is open
+let rank="low",sorted={by:-1,down:false},tabled=false,wide=0;
+const RANKS=[["low","from the lowest"],["high","from the highest"],["off","not at all"]];
+// equal values get the same number
+const ranks=vals=>vals.map(v=>v==null?null:1+vals.filter(x=>x!=null&&(rank==="low"?x<v:x>v)).length);
 function perBlock(){
- const w=$("div","wrap"),V=shown();main.append(w);
+ const w=$("div","wrap"),V=shown();main.append(w);wide=innerWidth;
+ const R=$("label","rank","Number the blocks "),pickRank=$("select");pickRank.id="rank";RANKS.forEach(([v,t])=>pickRank.append(new Option(t,v,false,v===rank)));pickRank.onchange=()=>{rank=pickRank.value;draw();id("rank").focus()};
+ R.append(pickRank,$("small","","On top of a bar is its place in that chart. Below it is the number of the block."+(V.some(i=>(w.clientWidth-26*(V.length-1))/V.length/M[i].blocks.length<15)?" Where there is little room, only the first few are shown.":"")));w.append(R);
  for(const q of MEASURES){
   w.append($("h2","",q.t),$("p","why",q.w));
-  const top=Math.max(0,...V.flatMap(i=>M[i].blocks.map(b=>q.v(b)??0)));
+  const each=i=>Math.min(26,Math.max(170,(w.clientWidth-26*(V.length-1))/V.length)/M[i].blocks.length),top=Math.max(0,...V.flatMap(i=>M[i].blocks.map(b=>q.v(b)??0)));
   if(q.none?top<.0005:!top){w.append($("p","",q.none||"These models have no numbers for this."));continue}
   if(q.parts){const k=$("div","keys");[["Attention","--p1"],["MLP","--p2"],["Norms and other","--p3"]].forEach(([n,c])=>{const s=$("span"),x=$("i");x.style.background=`var(${c})`;s.append(x,n);k.append(s)});w.append(k)}
   const g=$("div","meas");g.style.gridTemplateColumns=`repeat(${V.length},minmax(170px,1fr))`;w.append(g);
-  V.forEach(i=>{const c=$("div"),p=$("div","plot"),B=M[i].blocks,vals=B.map(q.v),hi=Math.max(...vals.map(x=>x??0)),at=vals.indexOf(hi),even=vals.every(x=>x===hi);
+  V.forEach(i=>{const c=$("div"),p=$("div","plot"),B=M[i].blocks,vals=B.map(q.v),hi=Math.max(...vals.map(x=>x??0)),at=vals.indexOf(hi),even=vals.every(x=>x===hi),lo=Math.min(...vals.filter(x=>x!=null)),room_=each(i),no=rank==="off"||even?null:ranks(vals),under=$("div","under"),gap=room_>=15?1:room_>=7?5:10;
+   if(no)p.classList.add("ranked");
    c.append($("div","",M[i].name));
    B.forEach((b,n)=>{const v=vals[n],e=$("button");let t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q===MEASURES[0]?`, ${share(v,M[i].size.n)} of the whole model`:""),of=q.of&&q.of(b);
     if(of)t+=`\nAttention ${q.f(of.attn)}, MLP ${q.f(of.mlp)}, other ${q.f(of.other)}`;
-    e.setAttribute("aria-label",`${M[i].name}, ${t.replace("\n",". ")}. Show this block.`);hint(e,t);
+    if(no&&v!=null){t+=`\nNumber ${no[n]} of ${B.length}, counted ${RANKS.find(x=>x[0]===rank)[1]}`;if(v&&(room_>=15||no[n]<10&&room_>=7||no[n]===1))e.append($("b","",no[n]))}
+    under.append($("span","",n%gap?"":n));
+    e.setAttribute("aria-label",`${M[i].name}, ${t.replaceAll("\n",". ")}. Show this block.`);hint(e,t);
     (q.parts?q.parts(b):[[v,"var(--p0)"]]).forEach(([x,col])=>{if(!x||x/top<.004&&q.parts)return;const s=$("i");s.style.cssText=`height:${Math.max(x/top*78,1)}px;background:${col}`;e.append(s)});
     e.onclick=()=>{blk[i]=n;pick[i]=M[i].groups.findIndex(x=>x.idx.includes(n));view="all";draw();scrollTo(0,0)};p.append(e)});
-   c.append(p,$("div","peak",even?`${q.f(hi)} in all ${B.length} blocks`:`Highest: ${q.f(hi)} in block ${at}`));g.append(c)})}
+   under.setAttribute("aria-hidden",true);c.append(p,under,$("div","peak",even?`${q.f(hi)} in all ${B.length} blocks`:`Lowest: ${q.f(lo)} in block ${vals.indexOf(lo)}, highest: ${q.f(hi)} in block ${at}`));g.append(c)})}
  const d=$("details"),s=$("div","scroll"),t=$("table"),h=t.createTHead().insertRow(),b=t.createTBody();d.append($("summary","","Show these numbers as a table"),s);s.append(t);
- ["Model","Block","Attention","MLP","Other","L1 norm","L2 norm","Moves a token","Weight size","Zero"].forEach(x=>h.append($("th","",x)));
- const or=(f,x)=>x==null?"–":f(x);
- V.forEach(i=>M[i].blocks.forEach((x,n)=>{const r=b.insertRow();[M[i].name,n,big(x.attn),big(x.mlp),big(x.other),or(norm,x.l1),or(norm,x.l2),or(small,x.move),or(small,x.rms),or(pct,x.zeros)].forEach(v=>r.append($("td","",v)))}));w.append(d)}
+ const or=f=>x=>x==null?"–":f(x),all=V.flatMap(i=>M[i].blocks.map((x,n)=>({i,n,x})));d.open=tabled;d.ontoggle=()=>{tabled=d.open};
+ const COLS=[["Model",r=>M[r.i].name,x=>x],["Block",r=>r.n,x=>x],["Attention",r=>r.x.attn,big],["MLP",r=>r.x.mlp,big],["Other",r=>r.x.other,big],["L1 norm",r=>r.x.l1,or(norm)],["L2 norm",r=>r.x.l2,or(norm)],["L2 added up",r=>r.x.l2_sum,or(norm)],["Moves a token",r=>r.x.move,or(small)],["Weight size",r=>r.x.rms,or(small)],["Zero",r=>r.x.zeros,or(pct)]];
+ // click a heading: lowest first, then highest first, then back to the order of the model. What has no number stays at the end
+ const rowsOf=()=>{const c=COLS[sorted.by];if(!c)return all;const cmp=(a,b)=>{const x=c[1](a),y=c[1](b);if(x==null||y==null)return (x==null)-(y==null);return (typeof x==="string"?x.localeCompare(y):x-y)*(sorted.down?-1:1)};return [...all].sort(cmp)};
+ const fillTable=()=>{[...h.cells].slice(1).forEach((e,k)=>e.setAttribute("aria-sort",k!==sorted.by?"none":sorted.down?"descending":"ascending"));
+  b.replaceChildren(...rowsOf().map((r,n)=>{const e=$("tr");e.append($("td","",n+1),...COLS.map(([,v,f])=>$("td","",f(v(r)))));return e}))};
+ h.append($("th","","#"));COLS.forEach(([t],k)=>{const e=$("th"),x=$("button","",t);x.title="Sort by "+t;x.onclick=()=>{sorted=sorted.by!==k?{by:k,down:false}:sorted.down?{by:-1,down:false}:{by:k,down:true};fillTable()};e.append(x);h.append(e)});
+ fillTable();d.querySelector("summary").textContent="Show these numbers as a table you can sort";w.append(d)}
+addEventListener("resize",()=>{if(view==="blocks"&&innerWidth!==wide){const y=scrollY;draw();scrollTo(0,y)}});
 // ---- the code of every layer, with the lines that did not run faded
 const SECTIONS=[["block","The block"],["attn","Attention"],["mlp","MLP"],["other","Norms and other parts"],["functions","Functions they use"],["torch","PyTorch layers"]],opened=new Set();
 const TOKEN=/("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfuRBFU]{0,2}"(?:\\.|[^"\\\n])*"|[rbfuRBFU]{0,2}'(?:\\.|[^'\\\n])*')|(#[^\n]*)|\b(def|class|return|if|elif|else|for|while|in|not|and|or|is|with|as|try|except|finally|raise|import|from|pass|break|continue|lambda|yield|assert|del|global|nonlocal|async|await|None|True|False)\b|\b(\d[\w.]*)/g;
@@ -455,12 +475,12 @@ function estimate(w){
    out.append($("div","",M[i].name),t,n)})};show()}
 // what you chose stays after a refresh, for as long as these models are open on localhost
 const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params","l1","l2"];let ready=false;
-function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,code:codeAs,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
+function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,code:codeAs,rank,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
 function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
   const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
   known.forEach(([x,on,b])=>{const i=at(x);vis[i]=on!==false;if(b>=0&&b<M[i].n){blk[i]=b;pick[i]=M[i].groups.findIndex(g=>g.idx.includes(b))}});
   if(!shown().length)vis[order[0]]=true;base=Math.max(0,at(k.base));if(!vis[base])base=shown()[0];BOXES.forEach((b,i)=>id(b).checked=k.boxes[i]??id(b).checked);if([...id("bits").options].some(o=>o.value===k.bits))id("bits").value=k.bits;
-  if(k.code==="list")codeAs="list";if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
+  if(k.code==="list")codeAs="list";if(RANKS.some(x=>x[0]===k.rank))rank=k.rank;if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
 function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
  const d=!["diff","stats","blocks","code"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks"||view==="code";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("in").hidden=!d||!counts();id("opts").hidden=[...id("optmenu").children].every(e=>e.hidden);if(id("opts").hidden)options(false);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;

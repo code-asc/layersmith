@@ -272,6 +272,7 @@ Some variables, such as `HF_HOME`, are only read when Python starts, so set thos
 ### Blocks
 
 One bar for each block, with every model on the same scale. Click a bar to open that block.
+The number on top of a bar is its place in that chart, counted from the lowest or the highest. The table at the end can be sorted by any column.
 Here the MLPs of blocks 8 to 15 were made smaller, and in blocks 18 to 23 half of one MLP layer was set to zero.
 
 ![The Blocks view for a model before and after pruning](docs/blocks.png)
@@ -282,12 +283,14 @@ Here the MLPs of blocks 8 to 15 were made smaller, and in blocks 18 to 23 half o
 | How far each block moves a token | The size of the change a block makes, next to the token coming in |
 | L1 norm of each block | All its weights added up without their sign, and how much comes from attention and the MLP |
 | L2 norm of each block | The root of the sum of its squared weights, and which part causes it. Large weights count for more |
+| L2 norms added up | The L2 norm of every weight tensor in the block, added up: `sum(torch.norm(p) for p in block.parameters())` |
 | Usual size of a weight | Blocks whose weights are much larger or smaller than the rest |
 | Weights that are exactly zero | Pruning that zeroes weights but keeps the sizes |
 
-The norms cover every weight of the block, as `torch.norm` gives them. A block with fewer weights has a lower norm, so compare blocks of the
-same size. To see them in the drawing too, turn on **L1** or **L2** under **Options**. In Python they are `info["blocks"][0]["l1"]` and `["l2"]`,
-and `["l1_parts"]` and `["l2_parts"]` hold attention, MLP and the rest.
+The norms cover every weight of the block, as `torch.norm` gives them. The three ways can pick different blocks: a few large numbers in a
+norm layer lift both L2 charts, and the grey part of a bar shows when that happens. A block with fewer weights has a lower norm, so compare blocks of the
+same size. To see them in the drawing too, turn on **L1** or **L2** under **Options**. In Python they are `info["blocks"][0]["l1"]`, `["l2"]` and
+`["l2_sum"]`, and `["l1_parts"]`, `["l2_parts"]` and `["l2_sum_parts"]` hold attention, MLP and the rest.
 
 "How far each block moves a token" comes from 4 fixed test tokens, not from real text. Use it to find
 blocks to look at, not to decide which ones to remove.

@@ -206,6 +206,7 @@ While a model loads, a small window shows the step it is at, the percentage, how
 (With `transformers` 4, a download only shows its total size.)
 You can keep using the page: **Hide** shrinks the window to a small status bar in the corner, and a click on it opens the window again.
 Loading also goes on when you reload the page. Models are added one at a time.
+**Cancel** stops it and deletes the unfinished files. It asks once more before it does.
 If a model needs a library that you do not have, such as `timm` for Gemma 3n, it says so before the download starts.
 Install it and click **Add model** again. With `transformers` 5 you do not have to restart Python or the notebook.
 

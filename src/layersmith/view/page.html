@@ -42,7 +42,7 @@ a.btn{text-decoration:none;color:inherit}
 .bar>#drop{display:grid;gap:9px;justify-items:start;border:1px solid var(--hi);border-radius:9px;padding:12px 14px;background:var(--panel)}#drop p{margin:0;max-width:75ch;color:var(--soft)}#drop b{overflow-wrap:anywhere}#drop label{display:flex;gap:8px;align-items:baseline;cursor:pointer}#drop label small{display:block;color:var(--soft);font-size:12.5px}#drop .row{display:flex;gap:8px}#drop .bad{color:var(--hi)}#dropgo.del{border-color:var(--hi);background:var(--hi);color:var(--bg);font-weight:600}
 #mini{position:fixed;z-index:10;right:18px;bottom:18px;width:300px;max-width:calc(100vw - 36px);box-sizing:border-box;text-align:left;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 26px #0004;padding:9px 13px 11px;cursor:pointer}#mini:hover{background:var(--panel)}
 #mini span{display:flex;justify-content:space-between;gap:12px}#mini span b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#mini span i{font-style:normal;font-weight:600;font-variant-numeric:tabular-nums}#mini small{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:12.5px}#mini small u{color:var(--ink)}
-#job>p{margin:12px 0 0;color:var(--soft);font-size:12.5px}
+#job .foot{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:12px}#job .foot .btn{flex:none}#jobstop.sure{border-color:var(--hi);color:var(--hi);font-weight:600}#job .foot p{margin:0;color:var(--soft);font-size:12.5px}
 .bar .opt.hot{flex-wrap:wrap}#say{margin:0;overflow-wrap:anywhere}.bar>div,.bar .opt{min-width:0;max-width:100%}#base{max-width:min(100%,calc(100vw - 40px));text-overflow:ellipsis}#chips label{overflow-wrap:anywhere}
 #say.bad{color:var(--hi)}
 .btn:disabled{opacity:.4;cursor:default}
@@ -148,7 +148,7 @@ paint();OS.addEventListener("change",paint);
   <div id="given"></div><p id="setsay" role="status" hidden></p>
  </section>
  <p id="say" role="status" hidden></p>
- <section id="job" aria-label="Loading a model" hidden><div class="top"><h2 id="jobname"></h2><button class="btn" id="jobhide">Hide</button></div><ol id="steps"></ol><p id="jobfoot"></p></section>
+ <section id="job" aria-label="Loading a model" hidden><div class="top"><h2 id="jobname"></h2><button class="btn" id="jobhide">Hide</button></div><ol id="steps"></ol><div class="foot"><p id="jobfoot"></p><button class="btn" id="jobstop">Cancel</button></div></section>
  <button id="mini" type="button" hidden><span><b></b><i></i></span><span class="track"><i></i></span><small><span></span><u>Show details</u></small></button>
  <div><span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
   <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
@@ -416,6 +416,9 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
  const STEPS=[["download","Download"],["open","Load into memory"],["read","Run on 4 tokens and check the weights"]],clock=s=>s<60?s+" s":s<3600?Math.floor(s/60)+" min "+s%60+" s":Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";
  const about=s=>s<60?"less than a minute":s<3600?`about ${Math.round(s/60)} min`:`about ${(s/3600).toFixed(1)} hours`;let tucked=false,fetched=false,drawn="";
  const tuck=on=>{tucked=on;id("job").hidden=on;id("mini").hidden=!on;id(on?"mini":"jobhide").focus()};id("jobhide").onclick=()=>tuck(true);id("mini").onclick=()=>tuck(false);
+ let calm=0;const unsure=()=>{clearTimeout(calm);const b=id("jobstop");b.textContent="Cancel";b.className="btn";b.disabled=false};
+ id("jobstop").onclick=async()=>{const b=id("jobstop");if(!b.classList.contains("sure")){b.textContent="Yes, cancel it";b.classList.add("sure");calm=setTimeout(unsure,4000);return}
+  clearTimeout(calm);b.disabled=true;b.textContent="Stopping…";try{await ask("/cancel")}catch(x){unsure()}};
  const show=j=>{const at=STEPS.findIndex(s=>s[0]===j.step),share=j.total&&j.done!=null?Math.min(99,Math.floor(100*j.done/j.total)):null;if(j.step==="download")fetched=true;
   id("jobname").textContent="Adding "+j.name;id("jobfoot").textContent=`${clock(j.seconds)} so far. You can keep using this page.`;
   if(drawn!==j.id+j.step){drawn=j.id+j.step;id("steps").replaceChildren(...(at<0?[["start","Looking up the files"],...STEPS]:STEPS).map(([k,t],i)=>{const e=$("li",k===j.step?"on":""),r=$("div");r.append($("span","",t),$("b","",at>=0&&i<at?(k==="download"&&!fetched?"already here":"done"):""));e.append(r);
@@ -430,10 +433,11 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
    catch(x){if(++miss<5){await new Promise(r=>setTimeout(r,1000));continue}say("The local server did not answer. Is your notebook or terminal still running?",true);break}
    if(j.state==="working"){show(j);await new Promise(r=>setTimeout(r,400));continue}
    if(j.state==="done"){M.push(j.item);add(j.item);bases();draw();say(`${j.name} was added in ${clock(j.seconds)}.`);if(box_.value.trim()===j.name)box_.value=""}
+   else if(j.state==="cancelled")say(`Adding ${j.name} was cancelled. ${j.note||""}`);
    else if(j.state==="failed"){say(j.error+(j.token?" You can enter the token under Settings.":""),true);if(j.token){panel(true);settings({})}}
    break}
   id("job").hidden=id("mini").hidden=true;addbtn.disabled=false};
- const start=name=>{say("");tucked=fetched=false;drawn="";show({id:"",name,step:"start",seconds:0})};
+ const start=name=>{say("");unsure();tucked=fetched=false;drawn="";show({id:"",name,step:"start",seconds:0})};
  id("add").onsubmit=async e=>{e.preventDefault();clearTimeout(wait);asked++;opened(false);const name=box_.value.trim().replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#\s]+\/[^/?#\s]+).*$/,"$4");box_.value=name;addbtn.disabled=true;start(name);
   try{const d=await ask("/add",{name});if(d.error){id("job").hidden=id("mini").hidden=true;say(d.error,true);addbtn.disabled=false}else follow()}
   catch(x){id("job").hidden=id("mini").hidden=true;addbtn.disabled=false;say("The local server did not answer. Is your notebook or terminal still running?",true)}};

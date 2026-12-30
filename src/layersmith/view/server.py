@@ -10,6 +10,8 @@ from collections import deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .loading import Stopped
+
 DEFAULT_PORT = 8765
 _running = {}
 
@@ -119,11 +121,13 @@ class _Job:
     """One model being added. It runs on its own, so a page can be closed or reloaded while a large model downloads."""
 
     def __init__(self, server, name):
-        self.server, self.name, self.id = server, name, secrets.token_hex(4)
+        self.server, self.name, self.id, self.stop, self.note = server, name, secrets.token_hex(4), threading.Event(), ""
         self.state, self.step, self.done, self.total = "working", "start", None, None
         self.began, self.ended, self.recent, self.item, self.error, self.gated = time.monotonic(), None, deque(maxlen=400), None, None, False
 
     def tell(self, step, done=None, total=None):
+        if self.stop.is_set():
+            raise Stopped
         self.step, self.done, self.total = step, done, total
         now = time.monotonic()
         if step == "download" and done is not None and (not self.recent or now - self.recent[-1][0] > 0.1):
@@ -136,6 +140,8 @@ class _Job:
                 self.item = s.load(self.name, self.tell)
             s.data.append(_keyed(self.item))
             state = "done"
+        except Stopped as e:
+            state, self.note = "cancelled", e.note
         except Exception as e:
             why = _hide(str(e), given.values()).strip()       # hide before cutting, so half a token cannot be left
             self.error, self.gated, state = f"Could not add {self.name}. {type(e).__name__}: {why[:400]}", "HF_TOKEN" in why, "failed"
@@ -151,6 +157,8 @@ class _Job:
                 out["speed"], out["left"] = round(speed), round((self.total - self.done) / speed)
         if self.state == "done":
             out["item"] = {k: v for k, v in self.item.items() if k != "repo"}
+        if self.state == "cancelled":
+            out["note"] = self.note
         if self.state == "failed":
             out["error"], out["token"] = self.error, self.gated
         return out
@@ -199,6 +207,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._find(raw, reply)
         if self.path in ("/files", "/remove"):
             return self._remove(raw, reply, self.path == "/remove")
+        if self.path == "/cancel":
+            if s.job and s.job.state == "working":
+                s.job.stop.set()
+            return reply({})
         if self.path == "/progress":
             job = s.job
             return reply({**(job.status() if job else {"state": "none"}), "models": len(s.data)})

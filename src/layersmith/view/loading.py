@@ -3,9 +3,12 @@ import ast
 import importlib
 import inspect
 import json
+import queue
 import re
+import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +105,117 @@ def _plan(name):
             for f in HfApi().model_info(name, files_metadata=True).siblings]
 
 
+class Stopped(BaseException):
+    """Someone clicked Cancel. Not an Exception, so nothing on the way treats it as a failure and carries on."""
+    note = ""
+
+
+# Runs in a process of its own: the only way to stop a download at once without touching other downloads of this Python.
+# It ends by itself when its parent goes away, because then its input closes.
+_CHILD = """
+import sys
+sys.path[:] = sys.argv[1].split("\\n")
+import json, os, threading, time
+name, files, cache, counts = json.loads(sys.argv[2])
+out, sys.stdout = sys.stdout, sys.stderr
+def say(**x):
+    out.write(json.dumps(x) + "\\n")
+    out.flush()
+def watch():
+    sys.stdin.read()
+    os._exit(1)
+threading.Thread(target=watch, daemon=True).start()
+try:
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.utils import tqdm
+    lock, bars, last = threading.Lock(), [], [0]
+    class Bar(tqdm):
+        def __init__(self, *args, **kwargs):
+            self.bytes = 0
+            if kwargs.get("unit") == "B":
+                bars.append(self)
+            super().__init__(*args, **{**kwargs, "disable": True})
+        def update(self, n=1):
+            with lock:      # one bar counts what came in, another what is on disk: the furthest one is shown
+                self.bytes += n or 0
+                if any(b is self for b in bars) and time.monotonic() - last[0] > 0.1:
+                    last[0] = time.monotonic()
+                    say(done=max(b.bytes for b in bars))
+    more = {"tqdm_class": Bar} if counts else {}
+    snapshot_download(name, allow_patterns=files, cache_dir=cache, **more)
+    say(ok=True)
+except BaseException as e:
+    say(error=f"{type(e).__name__}: {e}")
+out.flush()
+os._exit(0)
+"""
+
+
+def _clear(paths, wait=0.7):
+    """Delete unfinished files, except those that still change: another program is downloading the same model."""
+    def state(p):
+        try:
+            return p.stat().st_size, p.stat().st_mtime_ns
+        except OSError:
+            return None
+    old = {p: state(p) for p in paths}
+    if old:
+        time.sleep(wait)
+    for p, was in old.items():
+        if was and state(p) == was:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def _pull(name, files, total, counts, tell):
+    """Download these files in another process and tell how far it is. If tell raises, the download ends there."""
+    from huggingface_hub import constants
+    blobs = Path(constants.HF_HUB_CACHE) / ("models--" + name.replace("/", "--")) / "blobs"
+    partial = lambda: set(blobs.glob("*.incomplete"))
+    before, whole = partial(), lambda: {p for p in blobs.glob("*") if p.suffix != ".incomplete"}
+    had, now = whole(), (0 if counts else None)
+    tell("download", now, total)
+    child = subprocess.Popen(
+        [sys.executable, "-c", _CHILD, "\n".join(sys.path), json.dumps([name, files, str(constants.HF_HUB_CACHE), counts])],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    lines, end = queue.Queue(), {}
+
+    def read():
+        for line in child.stdout:
+            lines.put(json.loads(line))
+        lines.put(None)
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        while True:
+            try:
+                got = lines.get(timeout=0.25)
+            except queue.Empty:
+                got = {}
+            if got is None:
+                break
+            end = got if "ok" in got or "error" in got else end
+            now = min(max(got.get("done", 0), now), total) if counts else None
+            tell("download", now, total)
+    except BaseException as e:
+        child.kill()
+        child.wait()
+        _clear(partial() - before)
+        if isinstance(e, Stopped):
+            e.note = "The unfinished download was deleted." + (
+                " Files that were already complete are kept, so adding it again is faster." if whole() - had else "")
+        raise
+    finally:
+        child.stdin.close()
+        child.stdout.close() if child.poll() is not None else None
+    child.wait()
+    if "ok" not in end:
+        raise OSError(end.get("error") or "The download ended before it was complete. Try again.")
+    tell("download", total, total)
+
+
 def _fetch(name, tell):
     """Download the weight files, telling the bytes so far. What it cannot plan is left to transformers."""
     if Path(name).is_dir():
@@ -127,30 +241,7 @@ def _fetch(name, tell):
     if not total:
         return
     _need(name)
-    lock, bars = threading.Lock(), []
-    tell("download", 0 if counts else None, total)
-    if not counts:
-        snapshot_download(name, allow_patterns=[f.filename for f in files])
-        return
-
-    class Bar(tqdm):
-        def __init__(self, *args, **kwargs):
-            self.bytes = 0
-            if kwargs.get("unit") == "B":
-                bars.append(self)
-            super().__init__(*args, **kwargs)
-
-        def update(self, n=1):
-            with lock:          # one bar counts what came in, another what is on disk: the furthest one is shown
-                self.bytes += n or 0
-                if self in bars:
-                    tell("download", min(max(b.bytes for b in bars), total), total)
-            return super().update(n)
-
-        __hash__ = object.__hash__
-        __eq__ = object.__eq__
-    snapshot_download(name, allow_patterns=[f.filename for f in files], tqdm_class=Bar)
-    tell("download", total, total)
+    _pull(name, [f.filename for f in files], total, counts, tell)
 
 
 @contextmanager

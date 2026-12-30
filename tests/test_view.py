@@ -514,17 +514,14 @@ def test_download_counts_bytes(monkeypatch, tmp_path):
     index.write_text(json.dumps({"weight_map": {"a": one, "b": one, "c": two}}))
 
     def download(name, dry_run=False, allow_patterns=None, tqdm_class=None):
-        if dry_run:
-            return [file("model.safetensors.index.json", 1), file(one, 100), file(two, 50, False), file("pytorch_model.bin", 900), file("consolidated.safetensors", 150)]
-        asked.extend(allow_patterns)
-        net, disk, files = (tqdm_class(total=0, unit=u, disable=True) for u in ("B", "B", "it"))
-        net.update(60), disk.update(10), files.update(1), disk.update(90), net.update(60)
+        assert dry_run
+        return [file("model.safetensors.index.json", 1), file(one, 100), file(two, 50, False), file("pytorch_model.bin", 900), file("consolidated.safetensors", 150)]
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda name, f: str(index))
     monkeypatch.setattr(loading, "_need", lambda name: None)
+    monkeypatch.setattr(loading, "_pull", lambda *a: asked.append(a[:4]))
     loading._fetch("some/model", lambda *a: told.append(a))
-    assert asked == [one]
-    assert [t[1] for t in told] == [0, 60, 60, 100, 100, 100] and {(t[0], t[2]) for t in told} == {("download", 100)}
+    assert asked == [("some/model", [one], 100, True)]
 
 
 @pytest.mark.skipif(tf.__version__.startswith("4."), reason="transformers 4 needs a restart")
@@ -607,15 +604,16 @@ def test_older_hub_tells_the_size_only(monkeypatch):
     from layersmith.view import loading
     asked, told = [], []
     files = [N(rfilename="model.safetensors", size=100), N(rfilename="pytorch_model.bin", size=100), N(rfilename="config.json", size=1)]
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda name, allow_patterns=None: asked.extend(allow_patterns))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda name, allow_patterns=None: None)
+    monkeypatch.setattr(loading, "_pull", lambda *a: asked.append(a[:4]))
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", lambda self, name, files_metadata: N(siblings=files))
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda name, file: None)
     monkeypatch.setattr(loading, "_need", lambda name: None)
     loading._fetch("some/model", lambda *a: told.append(a))
-    assert asked == ["model.safetensors"] and told == [("download", None, 100)]
+    assert asked == [("some/model", ["model.safetensors"], 100, False)]
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda name, file: "/here/" + file)
     loading._fetch("some/model", lambda *a: told.append(a))
-    assert len(told) == 1
+    assert len(asked) == 1
 
 
 def test_missing_library_is_told_before_the_download(monkeypatch):
@@ -702,3 +700,113 @@ def test_only_the_chosen_model_is_deleted_when_two_share_a_version(monkeypatch, 
         _files(chosen)[1]()
         assert [n for n in names if not folders[n].exists()] == [chosen]
         assert all((folders[n] / "snapshots/abc123/model.safetensors").read_bytes() for n in names if n != chosen)
+
+
+# ---- cancelling
+@pytest.fixture
+def fake_hub(monkeypatch, tmp_path):
+    """The downloading process gets this stand-in for huggingface_hub, so nothing is really downloaded."""
+    from huggingface_hub import constants
+    package = tmp_path / "lib" / "huggingface_hub"
+    package.mkdir(parents=True)
+    (package / "utils.py").write_text("class tqdm:\n    def __init__(self, *a, **k): pass\n    def update(self, n=1): pass\n")
+    (package / "__init__.py").write_text('''
+import os, pathlib, time
+def snapshot_download(name, allow_patterns, cache_dir, tqdm_class=None):
+    print("noise on stdout")
+    if name == "a/broken":
+        raise OSError("disk is full")
+    if name == "a/dies":
+        os._exit(3)
+    blobs = pathlib.Path(cache_dir) / ("models--" + name.replace("/", "--")) / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
+    (blobs / "pid").write_text(str(os.getpid()))
+    (blobs / "new.incomplete").write_text("half")
+    net, disk = (tqdm_class(total=0, unit="B") for _ in "ab")
+    net.update(60); disk.update(10); time.sleep(0.15); net.update(10)
+    if name == "a/slow":
+        time.sleep(60)
+''')
+    monkeypatch.syspath_prepend(str(tmp_path / "lib"))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    return tmp_path / "hub"
+
+
+def test_download_in_its_own_process(fake_hub):
+    from layersmith.view.loading import _pull
+    told = []
+    _pull("a/fast", ["x"], 100, True, lambda *a: told.append(a))
+    assert told[0] == ("download", 0, 100) and told[-1] == ("download", 100, 100)
+    assert 60 in [t[1] for t in told] and [t[1] for t in told] == sorted(t[1] for t in told)
+    with pytest.raises(OSError, match="disk is full"):
+        _pull("a/broken", ["x"], 100, True, lambda *a: None)
+    with pytest.raises(OSError, match="before it was complete"):
+        _pull("a/dies", ["x"], 100, True, lambda *a: None)
+
+
+def test_cancel_ends_the_download_and_deletes_only_its_unfinished_file(fake_hub):
+    import os
+    import time
+    from layersmith.view.loading import Stopped, _pull
+    blobs = fake_hub / "models--a--slow" / "blobs"
+    blobs.mkdir(parents=True)
+    (blobs / "done").write_text("complete")
+    (blobs / "older.incomplete").write_text("not ours")
+
+    def tell(step, done, total):
+        if done:
+            raise Stopped
+    began = time.monotonic()
+    with pytest.raises(Stopped) as e:
+        _pull("a/slow", ["x"], 100, True, tell)
+    assert time.monotonic() - began < 20 and "deleted" in e.value.note
+    assert sorted(p.name for p in blobs.iterdir()) == ["done", "older.incomplete", "pid"]
+    if os.name == "posix":
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((blobs / "pid").read_text()), 0)
+
+
+def test_files_another_program_still_writes_are_kept(tmp_path):
+    import threading
+    import time
+    from layersmith.view.loading import _clear
+    ours, theirs, end = tmp_path / "a.incomplete", tmp_path / "b.incomplete", threading.Event()
+    ours.write_text("x"), theirs.write_text("x")
+
+    def write():
+        while not end.is_set():
+            with theirs.open("a") as f:
+                f.write("x")
+            time.sleep(0.02)
+    t = threading.Thread(target=write)
+    t.start()
+    try:
+        _clear([ours, theirs])
+    finally:
+        end.set()
+        t.join()
+    assert not ours.exists() and theirs.exists()
+
+
+def test_cancel_over_http(site):
+    import time
+    server, url = site
+    key = {"X-Layersmith": server.token}
+
+    def load(name, tell):
+        while True:
+            tell("download", 1, 100)
+            time.sleep(0.01)
+    server.load = load
+    assert call(url + "/add", {"name": "a/b"}, **key)[0] == 202
+    assert call(url + "/cancel", {})[0] == 403 and server.job.state == "working"
+    assert call(url + "/cancel", {}, **key)[0] == 200
+    for _ in range(300):
+        now = json.loads(call(url + "/progress", {}, **key)[1])
+        if now["state"] != "working":
+            break
+        time.sleep(0.01)
+    assert now["state"] == "cancelled" and len(server.data) == 1
+    assert call(url + "/cancel", {}, **key)[0] == 200             # nothing to cancel is fine
+    server.load = lambda name, tell: {**{k: v for k, v in server.data[0].items() if k != "key"}, "name": name}
+    assert add(url, "a/again", key)["state"] == "done" and len(server.data) == 2

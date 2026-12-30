@@ -312,7 +312,7 @@ function choose(n,move){
  V.forEach((i,c)=>{const e=$("div"),d=r.cells[c];e.append($("small","",M[i].name));
   if(!d)e.append($("div","","Does not have this step."));
   else(d.pair?d.pair.filter(Boolean):[d]).forEach(x=>{e.append($("b","",x.title||(x.op==="+"?"Add":"Multiply")));if(x.sub)e.append($("small","",x.sub.replace(/\n/g,", ")));
-   (x.info||[]).forEach(m=>{e.append($("code","",r.zone==="block"?m.path.replace(M[i].path+"."+M[i].groups[pick[i]].idx[0],M[i].path+"."+blk[i]):m.path),$("small","",[m.cls,m.shape,m.n&&`${m.n.toLocaleString("en")} parameters, ${room(m)}`].filter(Boolean).join(", ")))});
+   (x.info||[]).forEach(m=>{e.append($("code","",r.zone==="block"?realPath(i,m.path):m.path),$("small","",[m.cls,m.shape,m.n&&`${m.n.toLocaleString("en")} parameters, ${room(m)}`].filter(Boolean).join(", ")))});
    if(x.n&&x.info.length>1)e.append($("small","",`Together ${x.n.toLocaleString("en")} parameters, ${room(x)}`));
    if(x.n)e.append($("small","",cost(x,i,r.zone).replace(/\n/g,", ")));
    const part=r.zone==="block"&&codeOf(i,x.info);if(part){const b=$("button","btn code","Show code");b.setAttribute("aria-label",`Show the code of ${x.title||"this step"} in ${M[i].name}`);b.onclick=()=>showCode(i,part);e.append(b)}
@@ -423,6 +423,9 @@ function partOf(i,r){const m=M[i],G=m.code.groups[pick[i]],root=m.path+"."+m.gro
  // a lone Linear is not the whole attention or MLP: what holds it is
  if(r.rows)while(way.length&&(!at(way.join("."))||at(way.join(".")).section==="torch"))way=way.slice(0,-1);
  way=way.join(".");return{part:at(way)||at(""),way}}
+// the path as the model has it; a model with its parts in separate lists says transformer.attentions.0, not transformer.blocks.0.attentions
+function realPath(i,path){const m=M[i],from=m.path+"."+m.groups[pick[i]].idx[0];if(path!==from&&!path.startsWith(from+"."))return path;const rest=path.slice(from.length+1);if(!m.split)return m.path+"."+blk[i]+(rest?"."+rest:"");
+ const home=m.path.split(".").slice(0,-1).join(".");if(!rest)return home;const [list,...more]=rest.split(/(?=[.:])/);return [home,list,blk[i]].filter(x=>x!=="").join(".")+more.join("")}
 // from a box in the drawing to its code
 function codeOf(i,infos){const m=M[i],G=m.code&&m.code.groups[pick[i]];if(!G)return null;const root=m.path+"."+m.groups[pick[i]].idx[0];
  for(const x of infos||[]){if(x.path!==root&&!x.path.startsWith(root+"."))continue;const way=x.path.slice(root.length+1).split(":")[0];const at=w=>G.find(p=>p.section!=="functions"&&p.paths.includes(w)),p=at(way);

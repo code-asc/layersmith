@@ -183,6 +183,102 @@ def _find_blocks(model):
     return best[0], best[1]
 
 
+class _Joined(nn.Module):
+    """One block of a model that keeps its blocks in several lists. The model runs its parts itself; this only passes on where it starts and ends."""
+
+    def __init__(self, parts, home):
+        super().__init__()
+        for name, m in parts:
+            self.add_module(name, m)
+        self.__dict__["home"] = home            # not a part of the block
+        self.training = home.training
+
+    def forward(self, hidden_states):
+        raise NotImplementedError
+
+    def begins(self, x):
+        self.x = (x,)
+        for n, f in list(self._forward_pre_hooks.items()):
+            f(self, self.x, {}) if n in self._forward_pre_hooks_with_kwargs else f(self, self.x)
+
+    def ends(self, out):
+        for n, f in list(self._forward_hooks.items()):
+            f(self, self.x, {}, out) if n in self._forward_hooks_with_kwargs else f(self, self.x, out)
+        self.x = None
+
+
+@contextlib.contextmanager
+def _whole_blocks(model):
+    """While the model is read, a model that keeps attention, norms and MLPs in lists of their own, such as XLM, gets a list of whole blocks."""
+    name, blocks = _find_blocks(model)
+    beside = _split_over(model, blocks)
+    home = model.get_submodule(name.rpartition(".")[0])
+    lists = {n: c for n, c in home.named_children() if c is blocks or n in beside}
+    order = _running_order(model, lists) if beside else None
+    if not order:
+        yield
+        return
+    children, handles = dict(home._modules), []
+    whole = nn.ModuleList(_Joined([(n, lists[n][i]) for n in order], home) for i in range(len(blocks)))
+    now = [None]
+
+    def begin(i, a, k):
+        x = _tensor(a) if a else next(iter(_flat(k)))
+        if now[0] is not None:
+            whole[now[0]].ends(x)
+        now[0] = i
+        whole[i].begins(x)
+
+    def end(out):
+        i, now[0] = now[0], None
+        whole[i].ends(_tensor(out))
+    try:
+        handles.append(home.register_forward_pre_hook(lambda m, a: now.__setitem__(0, None)))
+        handles.append(home.register_forward_hook(lambda m, a, o: end(o)))
+        for i, m in enumerate(lists[order[0]]):
+            handles.append(m.register_forward_pre_hook(lambda m, a, k, i=i: begin(i, a, k), with_kwargs=True))
+        title = next(n for n in ("blocks", "whole_blocks", "layersmith_blocks") if not hasattr(home, n))
+        home._modules.clear()
+        for n, c in children.items():
+            if n in lists:
+                home.__dict__[n] = c            # the model still finds its lists
+                home._modules.setdefault(title, whole)
+            else:
+                home._modules[n] = c
+        yield
+    finally:
+        for h in handles:
+            h.remove()
+        for n in lists:
+            home.__dict__.pop(n, None)
+        home._modules.clear()
+        home._modules.update(children)
+
+
+def _running_order(model, lists):
+    """The names of the lists in the order in which each block uses them. None if they do not take turns, block by block."""
+    ran, handles = [], []
+    for n, c in lists.items():
+        for i, m in enumerate(c):
+            handles.append(m.register_forward_pre_hook(lambda m, a, n=n, i=i: ran.append((i, n))))
+    training = [m for m in model.modules() if m.training]
+    try:
+        model.eval()
+        with torch.no_grad():
+            table = model.get_input_embeddings().weight
+            model(input_ids=torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0], use_cache=False)
+    except Exception:
+        return None
+    finally:
+        for h in handles:
+            h.remove()
+        for m in training:
+            m.training = True
+    order = [n for i, n in ran if i == 0]
+    count = len(next(iter(lists.values())))
+    return order if sorted(order) == sorted(lists) and ran == [(i, n) for i in range(count) for n in order] else None
+
+
 @contextlib.contextmanager
 def _apart(blocks):
     """Gives [the first place of the block that stands at each place]. The same block can be in the list twice, for example after pruning.
@@ -219,6 +315,45 @@ def _repeats(same):
 def _signature(block):
     return tuple((n, type(m).__name__, _io(m)) for n, m in block.named_modules()) + tuple(
         (n, tuple(p.shape)) for n, p in block.named_parameters())
+
+
+class _Weight(nn.Module):
+    """A weight that a model multiplies the tokens with itself, without a layer around it, as XLNet does. It does the work of a Linear."""
+
+    def __init__(self, weight, sizes):
+        super().__init__()
+        self.weight = weight
+        if sizes:
+            self.in_features, self.out_features = sizes
+
+
+def _name_weights(w, attn):
+    """Turn the steps that multiply the tokens with a bare weight into layers with the name of that weight."""
+    names = {id(p): n for n, p in attn.named_parameters(recurse=False)}
+    for e in w.events:
+        given = [i for i in e["ins"] if "x" in w.tags[i]]
+        bare = [i for i in e["ins"] if id(w.keep[i]) in names and w.keep[i].dim() > 1]
+        if e["m"] is not None or len(given) != 1 or len(bare) != 1 or len(e["ins"]) != 2 or e["name"] not in ("einsum", "matmul", "__matmul__", "mm"):
+            continue
+        weight = w.keep[bare[0]]
+        if e.get("eq"):
+            sides, _, to = e["eq"].replace(" ", "").partition("->")
+            letters = dict(zip(e["ins"], sides.split(",")))
+            if "." in e["eq"] or len(letters) != 2 or not to:
+                continue
+            size = dict(zip(letters[bare[0]], weight.shape))
+            sizes = [math.prod(v for k, v in size.items() if (k in to) == out) for out in (False, True)]
+        elif weight.dim() == 2:
+            sizes = weight.shape[::1 if e["ins"][1] == bare[0] else -1]
+        else:
+            continue
+        e.update(m=_Weight(weight, sizes), path=f"{w.path}.{names[id(weight)]}")
+
+
+def _product(w, e):
+    """Work out a matmul or an einsum of two results again."""
+    a, b = (w.keep[n].detach().double().nan_to_num() for n in e["ins"][:2])
+    return torch.einsum(e["eq"], a, b) if e.get("eq") else a @ b
 
 
 # ---------------------------------------------------------------- watching one part run
@@ -345,6 +480,8 @@ class _Watch(TorchFunctionMode):
             more = {"qkv": [self.node(get(i, k)) for i, k in enumerate(("query", "key", "value"))],
                     "masked": get(3, "attn_mask") is not None or bool(get(5, "is_causal")), "scale": get(6, "scale"),
                     "mask": get(3, "attn_mask"), "causal": bool(get(5, "is_causal"))}
+        if name == "einsum" and args and isinstance(args[0], str):
+            more["eq"] = args[0]
         if self.whose:
             more["owner"] = self.whose(None)
         self.add(name, ins, out, **more)
@@ -469,7 +606,7 @@ def _generic(path, calls, label):
 def _measured_root(w, score, soft):
     """What Q·K is divided by before the softmax, squared, read from the numbers. None if they do not agree on one."""
     try:
-        points = (w.keep[score["ins"][0]].double() @ w.keep[score["ins"][1]].double())
+        points = _product(w, score)
         given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].double().reshape(points.shape)
         big = (given > -1e3) & (points.abs() > points.abs().max() * 0.05)
         share = (given[big] / points[big])
@@ -480,6 +617,18 @@ def _measured_root(w, score, soft):
         return round(root) if abs(root - round(root)) < 0.02 * root else round(root, 2)
     except Exception:
         return None
+
+
+def _with_earlier(w, q, root):
+    """The divisor for the text, if Q was already divided by a plain number before it met K."""
+    if root != 1:
+        return root
+    for e in w.before(q):
+        if e["m"] is None and re.fullmatch(_MUL, _bare(e["name"])) and len(e["ins"]) == 1:
+            a, b = (w.keep[n].detach().double() for n in (e["ins"][0], e["outs"][0]))
+            big = b.abs() >= b.abs().median()
+            root *= float((a[big] / b[big]).median()) ** 2
+    return round(root) if abs(root - round(root)) < 0.02 * root else round(root, 2)
 
 
 def _attention_adds_up(w, core, parts, root, out):
@@ -499,20 +648,25 @@ def _attention_adds_up(w, core, parts, root, out):
             points = points.masked_fill(torch.ones(points.shape[-2:], dtype=torch.bool, device=points.device).triu(1), -math.inf)
         return close(points.softmax(-1).nan_to_num() @ v, real)
     q, score, soft, weigh, v = parts
-    if score["name"].strip("_") not in ("matmul", "bmm") or weigh["name"].strip("_") not in ("matmul", "bmm"):
+    if any(e["name"].strip("_") not in ("matmul", "bmm") and not e.get("eq") for e in (score, weigh)):
         return None
-    left, right = (num(w.keep[n]) for n in score["ins"][:2])
     given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].detach().double()
-    points = (left @ right / math.sqrt(root)).reshape(given.shape)
+    points = (_product(w, score) / math.sqrt(root)).reshape(given.shape)
     gap = given - points
     if not bool(((gap.abs() <= 2e-2 * points.abs().max() + 1e-6) | (gap < -1e3)).all()):
         return False
     share = given.softmax(-1).nan_to_num()
     value = num(w.keep[v])
+    if weigh.get("eq"):
+        pair = [share.reshape(w.shapes[n]) if n != v else value for n in weigh["ins"][:2]]
+        return close(torch.einsum(weigh["eq"], *pair), real)
     return close(share.reshape(*value.shape[:-2], *share.shape[-2:]) @ value, real)
 
 
-def _rest_adds_up(w, soft, v, out):
+def _rest_adds_up(w, soft, v, out, weigh=None):
+    if weigh is not None and weigh.get("eq"):
+        mine, real = _product(w, weigh), w.keep[out].detach().double().nan_to_num()
+        return bool(((mine - real).abs() <= 2e-2 * real.abs().max() + 1e-6).all())
     share, value, real = (w.keep[n].detach().double().nan_to_num() for n in (soft["outs"][0], v, out))
     share = share[..., :value.shape[-2]].reshape(*value.shape[:-2], -1, value.shape[-2])        # a sink has a column of its own
     mine = share @ value
@@ -533,7 +687,8 @@ def _extra_scores(w, path, attn, core, eager, qkv, proof):
     else:
         return None
     names = {id(p): n for n, p in attn.named_parameters(recurse=False)}
-    learned = sorted({names[id(w.keep[i])] for e in steps + w.events for i in e["ins"] if id(w.keep[i]) in names and (e in steps or e["i"] not in own)})
+    learned = sorted({names[id(w.keep[i])] for e in steps + w.events for i in e["ins"]
+                      if id(w.keep[i]) in names and (e in steps or e["i"] not in own and (not eager or e["i"] < eager[1]["i"]))})
     text = _steps(steps, w.tags, w.shapes)
     if not text:
         return None
@@ -543,7 +698,106 @@ def _extra_scores(w, path, attn, core, eager, qkv, proof):
     return box
 
 
-def _read_attention(w, path, attn, result, nth=0):
+def _drawn(rows):
+    """The paths of all layers that have a box. A box for arithmetic names the layer around it, but does not draw what is inside."""
+    return [i["path"] for r in rows for d in [r["d"], *(r["d"].get("pair") or [])] if d for i in d.get("info", ()) if not i["cls"].startswith("ran as")]
+
+
+def _draw_side_paths(w, got, result):
+    """Boxes for layers that work next to Q, K and V, such as a gate on the result, placed where they join the rest."""
+    there = _drawn(got["rows"])
+    fresh = lambda p: not any(p == y or p.startswith(y + ".") for y in there)
+
+    def uses(e):
+        """The layers without a box that this step runs, or whose weights it reads."""
+        if e["m"] is not None:
+            return [(e["path"], e["m"])] if _count(e["m"]) and fresh(e["path"]) else []
+        found = {}
+        read = w.weights([{"ins": [n for n in e["ins"] if "x" not in w.tags[n]]}])      # its own weights, not those behind the tokens it gets
+        for p in [p for p in w.owner if p in read]:         # always in the same order, so that equal blocks look equal
+            name, m = w.owner.get(p, ("", None))
+            if m is None or not fresh(f"{w.path}.{name}"):
+                continue
+            if not list(m.children()):
+                found[f"{w.path}.{name}"] = m
+            else:                       # a weight that a group of layers holds itself
+                weight = next(((n, q) for n, q in m.named_parameters(recurse=False) if id(q) == p), None)
+                if weight and fresh(f"{w.path}.{name}.{weight[0]}"):
+                    found[f"{w.path}.{name}.{weight[0]}"] = _Weight(weight[1], None)
+        return list(found.items())
+    chain = w.before(result)
+    layers_of = {e["i"]: uses(e) for e in chain}
+    todo = [e for e in chain if layers_of[e["i"]]]
+    core = next((e["i"] for e in chain if "qkv" in e or e["name"].lower() == "softmax"), None)
+    # where Q meets K, and where the scores meet V: nothing next to the attention goes on behind these
+    meets = {e["i"] for e in chain if e["m"] is None and e["name"].strip("_") in ("matmul", "bmm", "baddbmm", "einsum") and core is not None
+             and sum("x" in w.tags[n] for n in e["ins"]) >= 2 and not layers_of[e["i"]]}
+    sides = []                      # [events, all results made by them, the step where it joins the rest]
+    for e in todo:
+        side = next((s for s in sides if any(n in s[1] for n in e["ins"])), None)
+        if side is None:
+            side = [[], set(), None]
+            sides.append(side)
+        side[0].append(e)
+        side[1].update(e["outs"])
+        side[2] = None
+        for x in chain:             # what happens to its result alone, up to the first step that also reads something else
+            if x["i"] > e["i"] and any(n in side[1] for n in x["ins"]) and x not in side[0]:
+                if x in todo:
+                    break
+                others = [n for n in x["ins"] if n not in side[1] and "x" in w.tags[n]]
+                side[0].append(x)
+                if others or "qkv" in x or x["i"] in meets:
+                    side[2] = x
+                    break
+                side[1].update(x["outs"])
+    found = [list({p: (p, m) for x in events for p, m in layers_of.get(x["i"], ())}.values()) for events, _, _ in sides]
+    alone = [_last(l[0][0]) for l in found if len(l) == 1]
+    for (events, _, joins), layers in zip(sides, found):
+        names = list(dict.fromkeys(_last(p) for p, _ in layers))
+        if len(names) == 1 and alone.count(names[0]) > 1:       # two of the same name: say k_sconv.conv1d and v_sconv.conv1d
+            names = [layers[0][0][len(w.path) + 1:].partition(".")[2] or names[0]]
+        title = ", ".join(names[:3]) + (", …" if len(names) > 3 else "")
+        box = _box("side:" + title, title, _steps([x for x in events if "qkv" not in x], w.tags, w.shapes), layers)
+        last = joins or events[-1]
+        made = [x for x in events if x is not joins][-1]
+        box["out"] = _shape(w.shapes[made["outs"][0]])
+        early = core is not None and last["i"] <= core
+        box["note"] = "Its result goes into the attention." if early else "It changes the result of the attention." if core is not None else ""
+        rows = got["rows"]
+        spot = next((n for n, r in enumerate(rows) if (r["k"] == "core" if early else r.get("at", -1) > last["i"])), len(rows))
+        rows.insert(spot, {"k": "side:" + title, "d": box, "at": last["i"]})
+
+
+def _read_odd_attention(w, path, attn, result):
+    """Attention that is written in an unusual way: with bare weights, with the tokens in another place, or twice in one layer."""
+    _name_weights(w, attn)
+    got = _read_attention(w, path, attn, result, odd=True)
+    if not got:
+        return None
+    again, n = [], got.pop("nth") + 1
+    while True:                 # a second softmax over the same Q, K and V layers, such as the look-ahead of ProphetNet
+        try:
+            more = _read_attention(w, path, attn, result, n, odd=True)
+        except Exception:
+            break
+        if not more:
+            break
+        n = more.pop("nth") + 1
+        if more["proof"] is False:
+            got["proof"] = False
+        elif more["proof"] is None and got["proof"]:
+            got["proof"] = None
+        box = next(r["d"] for r in more["rows"] if r["k"] == "core")
+        shape = box["out"].split(" × ")
+        again.append({"k": f"core{len(again) + 2}", "d": box | {
+            "title": "Attention once more, in each head", "sub": box["sub"] + "\nwith the same Q, K, V layers" + (f", {shape[0]} times side by side" if len(shape) > 3 else "")}})
+    spot = next(i for i, r in enumerate(got["rows"]) if r["k"] == "core") + 1
+    got["rows"][spot:spot] = again
+    return got
+
+
+def _read_attention(w, path, attn, result, nth=0, odd=False):
     """Turn the notes of one attention run into rows."""
     ev = w.events
     core = next((e for e in ev if "qkv" in e), None)
@@ -557,13 +811,14 @@ def _read_attention(w, path, attn, result, nth=0):
         if nth >= len(softs):
             return None
         soft = softs[nth]
+        across = lambda n: w.shapes[n][-2] == w.shapes[0][-2] or odd and w.shapes[n][-2] > 1 and math.prod(w.shapes[0][:-1]) % w.shapes[n][-2] == 0
         two = lambda e: e["name"] in ("matmul", "__matmul__", "bmm", "baddbmm", "einsum") and sum(
             "x" in w.tags[i] for i in e["ins"]) >= 2
         score = [e for e in w.before(soft["outs"][0]) if two(e)] if soft else []
         weigh = [e for e in ev if soft and e["i"] in w.after(soft["outs"][0]) and two(e)]
         # attention gives every token (row) a score for every token; a router's softmax does not
-        if not score or not weigh or w.shapes[score[-1]["outs"][0]][-2] != w.shapes[0][-2]:
-            return _read_attention(w, path, attn, result, nth + 1)
+        if not score or not weigh or not across(score[-1]["outs"][0]):
+            return _read_attention(w, path, attn, result, nth + 1, odd)
         score, weigh = score[-1], weigh[0]
         q, k = [i for i in score["ins"] if "x" in w.tags[i]][-2:]
         from_soft = {n for e in ev if e["i"] in w.after(soft["outs"][0]) for n in e["outs"]} | set(soft["outs"])
@@ -575,6 +830,8 @@ def _read_attention(w, path, attn, result, nth=0):
         alibi = "alibi" in used
         masked = "mask" in used or any(e["name"].startswith("masked_fill") or e["name"] == "where" for e in inner)
         scaling = getattr(attn, "scaling", None)
+        given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])]
+        masked = masked and bool((given < -1e3).any())      # a mask that hides nothing, only there for padding
         root = _measured_root(w, score, soft) or (
             round(scaling ** -2) if isinstance(scaling, float) and 0 < scaling <= 1 else w.shapes[q][-1])
 
@@ -585,10 +842,12 @@ def _read_attention(w, path, attn, result, nth=0):
     extra = _extra_scores(w, path, attn, core, None if core else (score, soft), (q, k, v), proof)
     if not core and (proof is None or extra and proof is False):    # with the scores as they are, does the rest work out?
         try:
-            proof = "rest" if _rest_adds_up(w, soft, v, out_node) else False
+            proof = "rest" if _rest_adds_up(w, soft, v, out_node, weigh) else False
         except Exception:
             proof = None
     b, t = w.shapes[0][0], w.shapes[0][-2]
+    if odd:                     # the tokens can stand first, or there can be more of them than the text has
+        b, t = 1, w.shapes[score["outs"][0]][-2] if not core else math.prod(w.shapes[0][:-1])
     d = w.shapes[q][-1]
     size = lambda n: math.prod(w.shapes[n])
     lanes, layers, picked = {}, {}, {}
@@ -622,6 +881,8 @@ def _read_attention(w, path, attn, result, nth=0):
                 key = "repeat"
                 if lane == "K":
                     kv = size(x_in[0]) // (b * t * d)
+            if e["i"] == cut and isinstance(e["m"], _Weight) and len(w.shapes[e["outs"][0]]) > len(w.shapes[x_in[0]]):
+                key = "heads"           # the weight itself makes the heads
             if key:
                 picked.setdefault(key, {}).setdefault(lane, []).append(e)
                 if key not in steps:
@@ -692,8 +953,14 @@ def _read_attention(w, path, attn, result, nth=0):
         box["note"] = f"Block {reuse} already prepared them, so this block needs less memory and less work."
         rows.insert(next((i for i, r in enumerate(rows) if r["k"] == "repeat"), len(rows)), {"k": "reuse", "d": box})
     if extra:
+        if odd:                 # learned numbers that are part of it, so that they are counted here
+            alone = {id(p): (f"{path}.{n}", p) for n, p in attn.named_parameters(recurse=False)}
+            for e in w.before(soft["outs"][0]) + w.events:
+                if e["i"] < soft["i"] and e["m"] is None:
+                    for n, p in [alone.pop(id(w.keep[i])) for i in e["ins"] if id(w.keep[i]) in alone]:
+                        extra["info"].append({"path": n, "cls": "weight", "shape": " × ".join(map(_n, p.shape)), "n": _numel(p)})
         rows.append({"k": "extra", "d": extra})
-    score_text = f"QKᵀ ÷ √{root}" + (" + extra" if extra else "") + (" + ALiBi" if alibi else "") + (", masked" if masked else "")
+    score_text = f"QKᵀ ÷ √{root if core else _with_earlier(w, q, root)}" + (" + extra" if extra else "") + (" + ALiBi" if alibi else "") + (", masked" if masked else "")
     core_box = _box("softmax" + ("+alibi" if alibi else ""), "Attention in each head", f"softmax({score_text}) × V")
     core_box["info"] = _ran(path, inner)
     core_box["out"] = _shape(w.shapes[out_node])
@@ -711,22 +978,24 @@ def _read_attention(w, path, attn, result, nth=0):
             if re.search(r"dropout|identity", e["name"].lower()):
                 continue
             if _io(e["m"]):
-                rows.append({"k": "out", "d": _box("out", _last(e["path"]), _arrow(e["m"]), [(e["path"], e["m"])]) | {"out": _shape(w.shapes[e["outs"][0]])}})
+                rows.append({"k": "out", "d": _box("out", _last(e["path"]), _arrow(e["m"]) + (", joins the heads" if isinstance(e["m"], _Weight) and heads > 1 else ""), [(e["path"], e["m"])]) | {"out": _shape(w.shapes[e["outs"][0]])}, "at": e["i"]})
             else:
                 name = _norm_name(e["m"]) if _is_norm(e["m"]) else _last(e["path"])
-                rows.append({"k": "after:" + name, "d": _box("after:" + name, name, _last(e["path"]), [(e["path"], e["m"])])})
+                rows.append({"k": "after:" + name, "d": _box("after:" + name, name, _last(e["path"]), [(e["path"], e["m"])]), "at": e["i"]})
         elif any("residual" in w.tags[i] and "x" not in w.tags[i] for i in e["ins"]):
             plus = True
+        elif odd and 0 in e["ins"] and re.fullmatch(_ADD, _bare(e["name"])):
+            rows.append({"k": "back", "d": {"op": "+", "kind": "+", "sub": "add to token", "out": _shape(w.shapes[e["outs"][0]])}, "at": e["i"]})
         elif x_in and w.shapes[e["outs"][0]][-1] == heads * d and w.shapes[x_in[0]][-1] == d and heads > 1:
             box = _box("join", "Join the heads", f"{heads} × {d} → {heads * d}")
             box["info"] = _ran(path, [e])
             box["out"] = _shape(w.shapes[e["outs"][0]])
-            rows.append({"k": "join", "d": box})
+            rows.append({"k": "join", "d": box, "at": e["i"]})
     kind = "MLA" if latent else "MHA" if kv == heads else "MQA" if kv == 1 else "GQA"
     title = {"MHA": "Attention, one K, V per head"}.get(kind, f"Attention, {kind}")
     rows.insert(0, {"k": "label", "d": {"label": title, "kind": title + (", reuse" if reuse is not None else "")}})
     return {"rows": rows, "plus": plus, "reuse": reuse, "proof": proof, "extra": bool(extra), "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
-            "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None}
+            "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None} | ({"nth": nth} if odd else {})
 
 
 def _read_moe(path, calls, cfg):
@@ -785,10 +1054,13 @@ def _read_mlp(w, path, mlp, result):
         label = f"MLP with { {'SiLU': 'SwiGLU', 'GELU': 'GeGLU', 'ReLU': 'ReGLU', None: 'bilinear gate'}.get(act, act + ' gate')}, gated"
     else:
         label = f"MLP with {act}" if act else "MLP, no activation"
-    done, cut = set(), None
+    done, cut, now = set(), None, -1
     if gated and len(ups) == 1:
         cut = next((e for e in chain if e["name"].strip("_") in ("chunk", "split", "tensor_split") and len(e["outs"]) == 2), None)
     for e in chain:
+        for r in rows:
+            r.setdefault("at", now)
+        now = e["i"]
         if e is cut:
             first = cut["outs"][0] in muls[0]["ins"] or not acts or cut["outs"][0] not in acts[0]["ins"]
             names = ["1st half", "2nd half"][::-1 if first else 1]
@@ -821,6 +1093,10 @@ def _read_mlp(w, path, mlp, result):
             rows.append({"k": "norm", "d": _box("innernorm", _norm_name(e["m"]), _last(e["path"]), mod(e))})
         elif e["m"] is None and any("residual" in w.tags[i] and "x" not in w.tags[i] for i in e["ins"]):
             plus = True
+        elif e["m"] is None and e["i"] > down["i"] and 0 in e["ins"] and re.fullmatch(_ADD, _bare(e["name"])):
+            rows.append({"k": "back", "d": {"op": "+", "kind": "+", "sub": "add to token"} | size(e)})
+    for r in rows:
+        r.setdefault("at", now)
     rows.insert(0, {"k": "label", "d": {"label": label, "kind": label}})
     return {"rows": rows, "plus": plus, "width": width}
 
@@ -941,6 +1217,22 @@ def _trace(model, blocks_name, blocks, cfg, tick):
                 got[role] = read()
             except Exception:       # not built like that
                 pass
+            if role == "attn" and not got["attn"] and any(e["name"].lower() == "softmax" for e in watch.events):
+                before = [dict(e) for e in watch.events]
+                try:
+                    got["attn"] = _read_odd_attention(watch, path, m, result)
+                except Exception:
+                    pass
+                if not got["attn"]:
+                    watch.events = before
+            if got[role] and result is not None and not (role == "mlp" and got["moe"]):
+                kept = list(got[role]["rows"])
+                try:
+                    _draw_side_paths(watch, got[role], result)
+                except Exception:       # then the check says that something is not drawn
+                    got[role]["rows"] = kept
+                for r in got[role]["rows"]:
+                    r.pop("at", None)
         inner = watch.before(result) if result is not None else []
         got["steps"] = _steps(inner or watch.events, watch.tags, watch.shapes)
         got["ran"] = [(p, x) for p, x in dict((p, x) for p, x in watch.layers() if not isinstance(x, str)).items()]
@@ -954,8 +1246,9 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         outer.start(b, a, k, f"{blocks_name}.{i}", i)
         outer.parts, outer.top = {}, None
 
+    # a layer can belong to several blocks, such as one activation for all: only the block that runs now counts
     def enter(i, name, m, a, k, simple):
-        if not outer.on:
+        if not outer.on or i != outer.block:
             return
         outer.enter(name, m, a, k)
         if outer.depth == 1:
@@ -966,7 +1259,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
             watch.enter(f"{blocks_name}.{i}.{name}", m, a, k)
 
     def leave(i, name, m, a, k, o, simple):
-        if not outer.on:
+        if not outer.on or i != outer.block:
             return
         if outer.depth > 1:
             if simple:
@@ -1112,7 +1405,7 @@ def _roles(parts, helpers=()):
         across = [n for n, p in parts.items() if n not in roles and (p["mixes"] or p["mixes"] is None and _hint(n, p["m"]) == "attn")]
         roles.update({n: "attn" for n in [n for n in across if parts[n]["soft"]] or across})
     if "mlp" not in roles.values():
-        bends = [n for n, p in parts.items() if n not in roles and p["mlp"] and not p["mlp"]["rows"][0]["d"]["label"].endswith("no activation")]
+        bends = [n for n, p in parts.items() if n not in roles and p["mlp"] and not (p["mixes"] and "attn" in roles.values()) and not p["mlp"]["rows"][0]["d"]["label"].endswith("no activation")]
         roles.update({n: "mlp" for n in bends[-1:]})
     return roles
 
@@ -1272,8 +1565,10 @@ def _block(path, block, flow):
                 p = parts[name]
                 part = p[role] or {"rows": p["list"], "plus": False}
                 if p[role]:
-                    drawn = [i["path"] for r in part["rows"] for d in [r["d"], *(r["d"].get("pair") or [])] if d for i in d.get("info", ())]
+                    drawn = _drawn(part["rows"])
+                    own = lambda x, m: [f"{x}.{n}" for n, _ in m.named_parameters(recurse=False)] if list(m.children()) else []
                     missed = [x for x, m in p["ran"] if _count(m) and not any(x == y or x.startswith(y + ".") for y in drawn)
+                              and not (own(x, m) and set(own(x, m)) <= set(drawn))
                               and not (role == "mlp" and p["moe"])]
                     if missed:
                         doubts.append(f"{', '.join(_last(x) for x in missed)} inside {name} is not drawn")
@@ -1468,6 +1763,9 @@ def _share_out(block, path, rows, roles):
                 m = block.get_submodule(way) if way and i["path"].startswith(path + ".") else None
             except AttributeError:
                 m = None
+            if m is None and i["cls"] in ("weight", "_Weight"):
+                m = nn.ParameterList([dict(block.named_parameters())[way]])
+                i["cls"] = "weight"
             if m is None or i["cls"].startswith("ran as"):
                 continue
             i.update(_tally(m.parameters()))
@@ -1503,7 +1801,13 @@ def _share_out(block, path, rows, roles):
                 label["rest"] = left
         if mine:
             label.update(_tally(mine))
+    ran = [n for n in {n.split(".")[0] for n, _ in free.values()} if "." in next(x for x, _ in free.values() if x.split(".")[0] == n)]
     left = rest()
+    if left and ran:            # say cross_attn, not the names of all layers inside it
+        gone = {id(p) for p in left["all"]}
+        ran = [n for n in ran if all(id(p) in gone for p in block.get_submodule(n).parameters())]
+        tops = dict.fromkeys(n.split(".")[0] if n.split(".")[0] in ran else _last(n) for n, p in block.named_parameters() if id(p) in gone)
+        left["names"] = ", ".join(list(tops)[:3]) + (", …" if len(tops) > 3 else "")
     return left and {k: v for k, v in left.items() if k != "all"}
 
 
@@ -1676,6 +1980,24 @@ def _measure_reach(model, cfg, blocks, info, sees):
     return sees, sure
 
 
+def _sees_ahead(model):
+    """Does the first token notice it when the last one changes? Then this model looks at later tokens too, like BERT."""
+    table = model.get_input_embeddings().weight
+    ids = torch.tensor([[11, 25, 7, 42], [11, 25, 7, 99]], device=table.device) % table.shape[0]
+    training = [m for m in model.modules() if m.training]
+    try:
+        model.eval()
+        with torch.no_grad():
+            a, b = (_tensor(getattr(o, "logits", None) if hasattr(o, "logits") else o)[0, 0].double().nan_to_num() for o in (
+                model(input_ids=x[None], use_cache=False) for x in ids))
+        return bool((a - b).abs().max() > 1e-4 * a.abs().max())
+    except Exception:
+        return False
+    finally:
+        for m in training:
+            m.training = True
+
+
 def _reach(cfg, blocks, info):
     """(does the cache of this block slide, how many tokens back it sees or None for all, the window) for every block."""
     types, window = list(getattr(cfg, "layer_types", None) or []), _cfg(cfg, "sliding_window", "attention_window_size")
@@ -1708,9 +2030,10 @@ def inspect_model(model, name=None, progress=False, _tell=None):
         raise ValueError(f"{type(model).__name__} has no weights in memory (some are on the meta device). Load it fully first.")
     cfg = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
     name = str(name or "").strip() or str(getattr(model.config, "_name_or_path", "") or type(model).__name__).rstrip("/").split("/")[-1]
-    blocks_name, blocks = _find_blocks(model)
-    with _apart(blocks) as same:
-        return _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell) | repo
+    with _whole_blocks(model):
+        blocks_name, blocks = _find_blocks(model)
+        with _apart(blocks) as same:
+            return _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell) | repo
 
 
 def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
@@ -1821,6 +2144,7 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     for b in blocks:
         for p in b.parameters():
             homes[id(p)] = homes.get(id(p), 0) + 1
+    ahead = _sees_ahead(model)
     slides, sees, window = _reach(cfg, blocks, info)
     sees, sure = _measure_reach(model, cfg, blocks, info, sees)
     for i, (b, rows, near) in enumerate(zip(blocks, drawn, sees)):
@@ -1828,7 +2152,7 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
         for r in rows:
             if r["k"] == "attn" and any(sees) and any(x["k"] == "core" for x in r["rows"]):
                 label = r["rows"][0]["d"]
-                label["sub"] = f"sees the last {_n(near)} tokens" if near else "sees all earlier tokens"
+                label["sub"] = f"sees the last {_n(near)} tokens" if near else "sees all tokens" if ahead else "sees all earlier tokens"
                 label["kind"] += ", window" if near else ""
         key = json.dumps(rows, sort_keys=True).replace(f'"{path}.', '"#.').replace(f'"{path}"', '"#"').replace(f'"{path}: ', '"#: ') + str(_signature(b))
         if key not in groups:
@@ -1863,7 +2187,7 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     if not near and not far:
         reach = "–"
     elif not near and not rest:
-        reach = "all earlier tokens"
+        reach = "all tokens, later ones too" if ahead else "all earlier tokens"
     elif not far and not rest:
         reach = f"last {_n(near[0])} tokens"
     else:
@@ -1877,11 +2201,16 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
     check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, sure, lost)
+    if ahead:
+        check["said"].append("Every token also looks at the later ones, as the model is set up now. That was measured: the first token noticed a change in the last.")
     repeats = _repeats(same)
     if repeats:
         check["said"].append(f"The list has {len(blocks)} blocks, but {repeats}: the same block, with the same weights, stands in several places. "
                              "If you did not mean that, look at how the list was put together. With a KV cache, such as in generate(), these "
                              "places can get in each other's way, because they store K and V under the same number.")
+    if isinstance(blocks[0], _Joined):
+        check["said"].append(f"This model keeps the parts of a block in separate lists ({', '.join(n for n, _ in blocks[0].named_children())}). "
+                             "They are drawn together, in the order in which they ran.")
     if held:
         check["said"].append(f"{', '.join(list(held.values())[:3])}: held by the model itself, outside any layer, so there is no box for it.")
     loaded = _loaded_as(model)
@@ -1944,5 +2273,5 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check, "runs": max(map(abs, times)),
-            "same": same if repeats else None, "repeats": repeats,
+            "split": isinstance(blocks[0], _Joined), "same": same if repeats else None, "repeats": repeats,
             "code": code, "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share]}

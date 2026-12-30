@@ -19,6 +19,7 @@ FAMILIES = {
     "llama": {}, "mistral": {}, "mixtral": {}, "ministral": {}, "granite": {}, "olmo2": {}, "olmo3": {}, "cohere2": {}, "glm4": {},
     "smollm3": {}, "starcoder2": {}, "stablelm": {}, "qwen2": {}, "qwen2_moe": {}, "qwen3": {}, "qwen3_moe": {}, "gemma": {}, "gemma2": {},
     "gemma3_text": {}, "gemma3n_text": MIXED, "gemma4_text": dict(MIXED, global_head_dim=32), "gpt_oss": MIXED, "deepseek_v2": DEEPSEEK, "deepseek_v3": DEEPSEEK,
+    "jetmoe": {}, "afmoe": {},
 }
 
 

@@ -1215,10 +1215,104 @@ def test_attention_stays_attention_when_its_class_is_used_twice():
     assert code_of(inspect_model(build(c), "x"), "BartAttention")[1]["section"] == "attn"      # its cross-attention does not run here
 
 
-def test_a_block_that_is_split_over_lists_is_not_called_checked():
-    d = inspect_model(build(tf.XLMConfig(vocab_size=300, emb_dim=64, n_layers=2, n_heads=4, is_decoder=True)), "x")
-    assert not d["check"]["ok"] and "attentions" in " ".join(d["check"]["wrong"])
-    assert not any("Every step" in x for x in d["check"]["said"])
+def whole(d, model):
+    """Checked, with every weight counted once."""
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert all(g["rest"] is None for g in d["groups"]) and sum(d["share"]) == sum(p.numel() for p in model.parameters())
+
+
+def box(d, key, part="attn", group=0):
+    return next(r["d"] for row in d["groups"][group]["rows"] if row["k"] == part for r in row["rows"] if r["k"] == key)
+
+
+def test_a_block_that_is_split_over_lists_is_put_together():
+    model = build(tf.XLMConfig(vocab_size=300, emb_dim=64, n_layers=2, n_heads=4, is_decoder=True)).train()
+    ids = torch.tensor([[1, 2, 3, 4]])
+
+    def state():
+        return (list(model.state_dict()), [id(m) for m in model.modules()], [m.training for m in model.modules()], str(model),
+                [len(m._forward_hooks) + len(m._forward_pre_hooks) for m in model.modules()], sorted(model.transformer.__dict__))
+    before = state()
+    d = inspect_model(model, "x")
+    assert state() == before                                    # the lists are back where they were
+    whole(d, model)
+    assert d["split"] and d["n"] == 2 and outline(d) == ["attn", "add1", "n3", "mlp", "add2", "n5"]
+    assert box(d, "core")["sub"].startswith("softmax(QKᵀ ÷ √16")
+    assert any("separate lists (attentions, layer_norm1, ffns, layer_norm2)" in x for x in d["check"]["said"])
+    piece = next(p for p in d["code"]["groups"][0] if p["section"] == "block")
+    assert "self.attentions[i](" in d["code"]["pieces"][piece["key"]]["text"] and piece["used"] > 0
+    model.eval()
+    assert torch.equal(model(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
+
+
+def test_a_model_is_put_back_when_reading_fails(monkeypatch):
+    model = build(tf.XLMConfig(vocab_size=300, emb_dim=64, n_layers=2, n_heads=4, is_decoder=True))
+    before = list(model.transformer._modules)
+
+    def broken(*a, **k):
+        raise RuntimeError("stop")
+    monkeypatch.setattr("layersmith.view.inspect._read_model", broken)
+    with pytest.raises(RuntimeError):
+        inspect_model(model, "x")
+    assert list(model.transformer._modules) == before and "attentions" not in model.transformer.__dict__
+
+
+def test_attention_with_bare_weights():
+    model = build(tf.XLNetConfig(vocab_size=300, d_model=64, n_layer=2, n_head=4, d_inner=96))
+    d = inspect_model(model, "x")
+    whole(d, model)
+    assert [i["path"].rpartition(".")[2] for i in box(d, "qkv")["info"]] == ["q", "k", "v"]
+    learned = box(d, "extra")["sub"].partition("learned: ")[2].split("\n")[0].split(", ")
+    assert "r" in learned and "o" not in learned                # o comes after the attention, in a box of its own
+
+
+def test_attention_that_runs_twice_in_a_layer():
+    model = build(tf.ProphetNetConfig(vocab_size=300, hidden_size=64, num_decoder_layers=2, num_encoder_layers=2, num_decoder_attention_heads=4,
+                                      num_encoder_attention_heads=4, decoder_ffn_dim=96, encoder_ffn_dim=96, is_decoder=True, is_encoder_decoder=False))
+    d = inspect_model(model, "x")
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert {"core", "core2"} <= set(steps(d, "attn"))
+
+
+def test_later_tokens_are_noticed():
+    config = dict(vocab_size=300, hidden_size=64, num_hidden_layers=2, num_attention_heads=4, intermediate_size=96)
+    both = inspect_model(build(tf.BertConfig(**config)), "x")
+    past = inspect_model(build(tf.BertConfig(**config, is_decoder=True)), "x")
+    assert "later ones too" in fact(both, "How it is built", "Attention reach")[0]
+    assert "later" not in fact(past, "How it is built", "Attention reach")[0]
+
+
+def test_a_gate_next_to_the_attention_is_drawn():
+    class Gated(torch.nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.inner, self.gate = inner, torch.nn.Linear(64, 64)
+
+        def forward(self, hidden_states, **more):
+            out, *rest = self.inner(hidden_states=hidden_states, **more)
+            return (out * torch.sigmoid(self.gate(hidden_states)), *rest)
+    model = llama()
+    for layer in model.model.layers:
+        layer.self_attn = Gated(layer.self_attn)
+    d = inspect_model(model, "x")
+    whole(d, model)
+    gate = box(d, "side:gate")
+    assert "sigmoid" in gate["sub"] and gate["n"] == 64 * 65 and gate["note"] == "It changes the result of the attention."
+
+
+def test_a_layer_that_is_not_drawn_is_named(monkeypatch):
+    monkeypatch.setattr("layersmith.view.inspect._draw_side_paths", lambda *a: None)
+    model = llama()
+    for layer in model.model.layers:
+        attn, forward = layer.self_attn, layer.self_attn.forward
+        attn.extra = torch.nn.Linear(64, 64)
+
+        def new(hidden_states, forward=forward, attn=attn, **more):
+            out, *rest = forward(hidden_states=hidden_states, **more)
+            return (out * torch.sigmoid(attn.extra(hidden_states)), *rest)
+        attn.forward = new
+    d = inspect_model(model, "x")
+    assert not d["check"]["ok"] and "extra" in " ".join(d["check"]["wrong"])
 
 
 def test_functions_know_which_layer_calls_them():

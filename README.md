@@ -189,6 +189,10 @@ layersmith --help
 - Look at the whole model, only attention, or only the MLP.
 - Highlight what is built differently from any model you pick, or hide what is the same.
 - Click a box to see what the step does, its name in the code and its sizes, for every model.
+- See how many parameters every layer, every part, every block and the whole model has, and how much memory they take. The size is for the
+  type the model was loaded in. Pick 32, 16, 8 or 4-bit under **Size in memory** to see what it would be. Click a box for the exact numbers
+  of each layer in it.
+- Hover over a layer, a part or a block to see what share of the model's memory it takes, of its block, and of all blocks like it together.
 - See how the heads share keys and values. Every small frame is one K, V head with the Q heads that use it, and the bold line
   counts them, such as **8 groups × 4 Q heads**.
 - See where attention changes inside a model. The title says if a block sees all earlier tokens or only the last ones, and a
@@ -296,6 +300,8 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 | `part="attention"` or `"mlp"` | Start with only that part |
 | `block=2` | Start at block 2 |
 | `sizes=True` | Show the size of the result after each step |
+| `params=False` | Hide the number of parameters and their size |
+| `bits=4` | Work out that size for 32, 16, 8 or 4-bit weights. The default is the type the model was loaded in |
 | `theme="dark"` or `"light"` | Colours of the page or picture. The default, `"auto"`, follows your system; pictures are light |
 | `save="mlp.png"` | Also save a file: `.png`, `.svg`, `.pdf`, `.html`, `.json`, `.csv` or `.md` |
 | `port=9000` | Use your own port with `localhost=True` |
@@ -311,6 +317,9 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 - The page runs on your own computer. What you type in the search box goes to Hugging Face, together with your token if you
   have set one. Loading a model by name contacts Hugging Face too.
 - A download can be larger than the model in memory, because some files store shared weights twice. Stats counts them once.
+- Sizes in memory are the weights only: parameters times bits. Real 4 and 8-bit models are a little larger, because some layers usually stay
+  in 16-bit and the packing needs a few numbers of its own. Running a model also needs room for the KV cache, which Stats shows.
+- Weights that two layers share are counted once, in the first box that uses them. The numbers of the boxes add up to the block.
 - Steps that do not depend on each other (Q, K and V, or gate and up) are drawn on one row.
 - PyTorch often runs the whole softmax step as one call. Then it is one box here too.
 - The weights have to be in memory, so a model needs about as much free RAM as its files take on disk.

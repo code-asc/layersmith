@@ -48,3 +48,27 @@ def test_family_is_drawn_and_checked(family):
     d = inspect_model(model, family)
     assert d["check"]["ok"], d["check"]["wrong"]
     assert sum(len(g["idx"]) for g in d["groups"]) == 4
+    adds_up(d, model)
+
+
+def boxes(rows):
+    return [x for r in rows for x in (r["d"].get("pair") or [r["d"]]) if x]
+
+
+def adds_up(d, model):
+    """Every parameter is in one box and only one, and the boxes add up to the parts, the blocks and the model."""
+    blocks = model.get_submodule(d["path"])
+    for g in d["groups"]:
+        for key in ("n", "b"):
+            total = (g["rest"] or {}).get(key, 0)
+            for r in g["rows"]:
+                if "rows" in r:
+                    label = r["rows"][0]["d"]
+                    assert sum(x.get(key, 0) for x in boxes(r["rows"][1:])) + label.get("rest", {}).get(key, 0) == label.get(key, 0)
+                    total += label.get(key, 0)
+                else:
+                    total += r["d"].get(key, 0)
+            assert total == g[key]
+        assert g["n"] == sum(p.numel() for p in blocks[g["idx"][0]].parameters())
+    outside = sum(x.get("n", 0) for x in boxes(d["pre"] + d["post"]))
+    assert outside + sum(g["n"] * len(g["idx"]) for g in d["groups"]) == sum(p.numel() for p in model.parameters())

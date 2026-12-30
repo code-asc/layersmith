@@ -11,6 +11,7 @@ import torch.nn as nn
 from .export import _export
 from .inspect import inspect_model
 from .server import serve
+from .source import _for_sharing
 
 # read once, so a page that is open keeps working when the package is reinstalled
 _PAGE = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
@@ -21,6 +22,8 @@ _PICTURES, _TABLES = (".png", ".svg", ".pdf"), (".json", ".csv", ".md")
 def _render(data, start, token=None):
     js = lambda x: json.dumps(x, ensure_ascii=False).replace("<", "\\u003c")
     data = [{k: v for k, v in m.items() if k != "repo"} for m in data]        # full names stay out of pages that are shared
+    if token is None and not start.get("code"):         # a saved page or a notebook: it can be sent to someone
+        data = [m | {"code": _for_sharing(m.get("code"))} for m in data]
     return _PAGE.replace("__START__", js(start)).replace("__SERVER__", js(token)).replace("__DATA__", js(data))
 
 
@@ -37,7 +40,7 @@ def _in_notebook():
 
 
 def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, params=True, bits=None,
-            theme="auto", save=None, height=900, progress=False):
+            theme="auto", save=None, height=900, progress=False, code=False):
     """Draw the architecture of one or more Hugging Face models side by side.
 
     models     loaded models or Hugging Face names, as a list or as {"your name": model}
@@ -54,6 +57,8 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
                .json, .csv or .md for the numbers
     height     height of the notebook view in pixels
     progress   show a progress bar for each model
+    code       the Code view always shows the code of transformers and PyTorch. Your own code, or code that came with a
+               model, is only shown on localhost; code=True also puts it in notebooks and saved pages
 
     With neither picture nor localhost you get the interactive view under the notebook cell.
     """
@@ -76,7 +81,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     if not pairs:
         raise ValueError("Give at least one model.")
     data = [inspect_model(m, name, progress) for name, m in pairs]
-    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "params": bool(params), "bits": bits, "theme": theme}
+    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "params": bool(params), "bits": bits, "code": bool(code), "theme": theme}
 
     notebook = _in_notebook()
     saved = [Path(save)] if save else []

@@ -17,6 +17,7 @@ def main():
     p.add_argument("--bits", type=int, choices=[32, 16, 8, 4], help="work out the memory for weights of this size (default: as loaded)")
     p.add_argument("--theme", choices=["auto", "light", "dark"], default="auto")
     p.add_argument("--save", help="write a .png, .svg, .pdf, .html, .json, .csv or .md file instead of opening the browser")
+    p.add_argument("--code", action="store_true", help="also put code that is not from transformers or PyTorch in a saved page")
     p.add_argument("--progress", action="store_true", help="show a progress bar for each model")
     p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args()
@@ -24,7 +25,7 @@ def main():
         p.error("--port does nothing together with --save")
     try:
         compare(a.models, localhost=not a.save, port=a.port, part=a.part, block=a.block, sizes=a.sizes, params=not a.no_params, bits=a.bits,
-                theme=a.theme, save=a.save, progress=a.progress)
+                theme=a.theme, save=a.save, progress=a.progress, code=a.code)
     except (OSError, ValueError, RuntimeError) as e:
         sys.exit(f"layersmith: {e}")
 

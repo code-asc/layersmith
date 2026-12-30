@@ -1111,3 +1111,111 @@ def test_bits_must_be_a_known_size(tmp_path):
         compare(llama(), save=tmp_path / "x.html", bits=5)
     compare(llama(), save=tmp_path / "x.png", bits=4)
     compare(llama(), save=tmp_path / "y.png", params=False)
+
+
+# ---- the code of a block
+def code_of(d, title, group=0):
+    c = d["code"]
+    return next((c["pieces"][p["key"]], p) for p in c["groups"][group] if c["pieces"][p["key"]]["title"] == title)
+
+
+def lines_of(piece, part, quiet):
+    return [x.strip() for n, x in enumerate(piece["text"].split("\n"), 1) if (n in part["quiet"]) == quiet]
+
+
+def test_code_is_what_getsource_gives():
+    import inspect
+    d = inspect_model(llama(), "x")
+    cls = type(llama().model.layers[0].self_attn)
+    piece, part = code_of(d, "LlamaAttention")
+    assert piece["text"] == inspect.getsource(cls).rstrip("\n") and piece["first"] == inspect.getsourcelines(cls)[1]
+    assert part["paths"] == ["self_attn"] and piece["where"] == "transformers/models/llama/modeling_llama.py"
+    titles = {p["title"] for p in d["code"]["pieces"].values()}
+    assert {"LlamaDecoderLayer", "LlamaMLP", "LlamaRMSNorm", "Linear.forward", "apply_rotary_pos_emb"} <= titles
+
+
+def test_lines_that_did_not_run_are_known():
+    d = inspect_model(build(tf.GPT2Config(n_embd=64, n_layer=2, n_head=4, vocab_size=300)), "x")
+    piece, part = code_of(d, "GPT2Attention")
+    slept, ran = lines_of(piece, part, True), lines_of(piece, part, False)
+    assert any("q_attn(" in x for x in slept) and any(x.startswith("def forward") for x in ran) and any("c_proj(" in x for x in ran)
+    assert 0 < part["used"] < part["total"]
+
+
+def test_which_lines_ran():
+    from layersmith.view.source import _asleep
+    text = """def f(x):
+    'words'
+    if x:
+        a = 1
+        # why
+        b = 2
+    else:
+        a = (3 +
+             4)
+    return a
+
+def g():
+    return 0
+"""
+    assert _asleep(text, {3, 8, 10}) == ([4, 5, 6, 12, 13], 3, 5)
+
+
+def test_a_replaced_forward_is_the_one_that_is_shown():
+    def change(layer):
+        def forward(self, x):
+            return x * 0.125
+        layer.mlp.forward = forward.__get__(layer.mlp)
+    piece, part = code_of(odd(change), "LlamaMLP.forward, replaced on this layer")
+    assert "x * 0.125" in piece["text"] and part["section"] == "mlp" and not piece["public"]
+
+
+def plain_forward(self, x):
+    return x * 0.125
+
+
+def test_a_replaced_forward_is_shown_once():
+    d = odd(lambda layer: setattr(layer.mlp, "forward", plain_forward.__get__(layer.mlp)))
+    assert sum("x * 0.125" in p["text"] for p in d["code"]["pieces"].values()) == 1
+
+
+def test_own_code_stays_out_of_pages_that_can_be_sent(tmp_path):
+    from layersmith.view.compare import _render
+    model = llama()
+
+    class Mine(type(model.model.layers[0].mlp)):
+        def forward(self, x):
+            return super().forward(x) * 0.0625
+    for layer in model.model.layers:
+        layer.mlp.__class__ = Mine
+    compare(model, save=tmp_path / "a.html")
+    compare(model, save=tmp_path / "b.html", code=True)
+    without, with_it = (tmp_path / "a.html").read_text(encoding="utf-8"), (tmp_path / "b.html").read_text(encoding="utf-8")
+    assert "0.0625" not in without and "test_view.py" not in without and "class LlamaAttention" in without
+    assert "0.0625" in with_it
+    d = inspect_model(model, "x")
+    assert "0.0625" in _render([d], {}, "token") and "0.0625" not in _render([d], {}, None)       # localhost, and its download
+    assert code_of(d, "Mine")[0]["text"]                                                          # the data itself is not changed
+
+
+def test_reading_the_code_leaves_a_debugger_alone():
+    import sys
+    old, mine = sys.gettrace(), lambda *a: None
+    try:
+        sys.settrace(mine)
+        inspect_model(llama(), "x")
+        assert sys.gettrace() is mine
+    finally:
+        sys.settrace(old)
+
+
+def test_attention_stays_attention_when_its_class_is_used_twice():
+    c = tf.BartConfig(vocab_size=300, d_model=64, decoder_layers=2, encoder_layers=2, decoder_attention_heads=4, encoder_attention_heads=4,
+                      decoder_ffn_dim=96, encoder_ffn_dim=96, max_position_embeddings=128, is_decoder=True, is_encoder_decoder=False)
+    assert code_of(inspect_model(build(c), "x"), "BartAttention")[1]["section"] == "attn"      # its cross-attention does not run here
+
+
+def test_a_block_that_is_split_over_lists_is_not_called_checked():
+    d = inspect_model(build(tf.XLMConfig(vocab_size=300, emb_dim=64, n_layers=2, n_heads=4, is_decoder=True)), "x")
+    assert not d["check"]["ok"] and "attentions" in " ".join(d["check"]["wrong"])
+    assert not any("Every step" in x for x in d["check"]["said"])

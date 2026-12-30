@@ -12,6 +12,7 @@ from torch.overrides import TorchFunctionMode
 from tqdm.auto import tqdm
 
 from .loading import _download
+from .source import _read_code
 
 # ---------------------------------------------------------------- small helpers
 def _n(x):
@@ -1305,6 +1306,13 @@ def _top(model, name):
     return ".".join(way) or name
 
 
+def _split_over(model, blocks):
+    """Names of lists right next to the blocks with as many layers and weights of their own: XLM has one for attention and one for MLPs."""
+    home = next((m for m in model.modules() if any(c is blocks for c in m.children())), None)
+    return [n for n, c in home.named_children() if c is not blocks and isinstance(c, nn.ModuleList) and len(c) == len(blocks) > 1
+            and all(_count(x) for x in c)] if home is not None else []
+
+
 def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, sure, lost):
     """Did the drawing pass its checks? Every check compares it with what the model really did."""
     notes, asides = {}, {}
@@ -1322,8 +1330,11 @@ def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, sure, los
     unproven = [i for i, x in enumerate(info) if x.get("heads") and x.get("proof") is None]
     if unproven:
         wrong.append(f"{every(unproven)}: the attention could not be worked out again, so only its steps and sizes were read.")
+    beside = _split_over(model, blocks)
+    if beside:
+        wrong.append(f"This model keeps the parts of a block in separate lists. Only one of them is drawn as the block, without {', '.join(beside)}.")
     said = []
-    if not notes:
+    if not notes and not beside:
         said.append("Every step from the input to the output of each block is drawn, and every weight in it is accounted for.")
     if proven:
         said.append(f"The attention was worked out again from the Q, K and V in the drawing, and gave the model's own result ({len(proven)} of {n} blocks).")
@@ -1829,6 +1840,10 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     if held:
         check["said"].append(f"{', '.join(list(held.values())[:3])}: held by the model itself, outside any layer, so there is no box for it.")
     loaded = _loaded_as(model)
+    try:
+        code = _read_code(model, blocks, [g["idx"][0] for g in groups], roles)
+    except Exception:           # the drawing does not need it
+        code = None
     active = [b.pop("active") for b in stats]
     used = head_work = None
     if all(a is not None for a in active):
@@ -1883,4 +1898,4 @@ def inspect_model(model, name=None, progress=False, _tell=None):
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check, "runs": max(map(abs, times)),
-            "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}
+            "code": code, "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}

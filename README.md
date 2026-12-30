@@ -286,6 +286,20 @@ Here the MLPs of blocks 8 to 15 were made smaller, and in blocks 18 to 23 half o
 "How far each block moves a token" comes from 4 fixed test tokens, not from real text. Use it to find
 blocks to look at, not to decide which ones to remove.
 
+### Code
+
+The real Python code of every part of a block, next to each other: the block, attention, the MLP, the norms, the functions they call and the
+PyTorch layers. Click a part to open it, or click a box in the drawing and then **Show code**.
+
+![The code of the attention of two models](docs/code.png)
+
+The code comes from the packages on your computer, so it is the version that your model really uses. If you replaced the `forward` of a
+layer, you see yours. Lines that did not run are faded, for example those for a cache or for cross-attention, because layersmith follows
+the model while it runs.
+
+On localhost you see all code. Notebooks and saved pages can be sent to other people, so there it leaves out code that is not from
+`transformers` or PyTorch, such as your own. `code=True` puts it in.
+
 ### Stats and memory
 
 Stats lists the design, the sizes, the memory, the work for one new token, and whether any weights are NaN or
@@ -302,6 +316,7 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 | `sizes=True` | Show the size of the result after each step |
 | `params=False` | Hide the number of parameters and their size |
 | `bits=4` | Work out that size for 32, 16, 8 or 4-bit weights. The default is the type the model was loaded in |
+| `code=True` | Also show code of your own, or code that came with a model, in notebooks and saved pages |
 | `theme="dark"` or `"light"` | Colours of the page or picture. The default, `"auto"`, follows your system; pictures are light |
 | `save="mlp.png"` | Also save a file: `.png`, `.svg`, `.pdf`, `.html`, `.json`, `.csv` or `.md` |
 | `port=9000` | Use your own port with `localhost=True` |

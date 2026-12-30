@@ -29,8 +29,17 @@ def _forward(m):
 
 
 def _follow(model, blocks, wanted, files):
-    """Runs 4 tokens and notes for each wanted block the lines that ran, and the functions that were called."""
-    seen, now, old = {i: (set(), set()) for i in wanted}, [None], sys.gettrace()
+    """Runs 4 tokens and notes for each wanted block the lines that ran, and the functions that were called, by which layer."""
+    seen, now, old = {i: (set(), {}) for i in wanted}, [None], sys.gettrace()
+    names = {i: {id(m): path for path, m in blocks[i].named_modules()} for i in wanted}
+
+    def caller(frame):
+        while frame is not None:
+            path = names[now[0]].get(id(frame.f_locals.get("self")))
+            if path is not None:
+                return path
+            frame = frame.f_back
+        return ""
 
     def trace(frame, event, arg):
         code = frame.f_code
@@ -38,7 +47,7 @@ def _follow(model, blocks, wanted, files):
         if name not in files and "/transformers/integrations/" not in name.replace("\\", "/"):
             return None
         lines, calls = seen[now[0]]
-        calls.add((code, frame.f_globals.get("__name__")))
+        calls.setdefault((code, frame.f_globals.get("__name__")), set()).add(caller(frame))
 
         def line(frame, event, arg):
             if event == "line":
@@ -188,7 +197,7 @@ def _read_code(model, blocks, firsts, roles):
             key = piece(f"{module}.{code.co_name} {code.co_firstlineno}", code, code.co_name, module)
             if key in alone or pieces[key]["text"] and _on_its_own(code):
                 alone.add(key)
-                parts.setdefault(key, {"key": key, "section": "functions", "paths": []})
+                parts.setdefault(key, {"key": key, "section": "functions", "paths": [], "by": sorted(calls[code, module])})
         out = []
         for key, p in parts.items():
             text, first, file = pieces[key]["text"], pieces[key]["first"], files[key]

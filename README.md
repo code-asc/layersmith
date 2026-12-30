@@ -289,7 +289,10 @@ blocks to look at, not to decide which ones to remove.
 ### Code
 
 The real Python code of every part of a block, next to each other: the block, attention, the MLP, the norms, the functions they call and the
-PyTorch layers. Click a part to open it, or click a box in the drawing and then **Show code**.
+PyTorch layers.
+
+**Block** shows one block from input to output: click a box, such as Attention, and its code opens right there, with the layers and functions
+it uses below it. **List** sorts the same code by kind. From the drawing, click a box and then **Show code**.
 
 ![The code of the attention of two models](docs/code.png)
 

@@ -92,9 +92,13 @@ ul.why{margin:10px 0 0;padding-left:20px;display:grid;gap:6px;max-width:95ch}.wh
 .codes{margin-top:16px;display:grid;gap:10px 18px;align-items:start;min-width:min-content}.codes>h2{grid-column:1/-1;margin:14px 0 0}.codes>div{min-width:0;display:grid;gap:8px}.codes .who{font-weight:650;font-size:16px}
 .codes select{margin-top:5px;max-width:100%}.codes small{color:var(--soft);font-size:12.5px;font-weight:400}
 .src{border:1.5px solid var(--line);border-radius:7px;background:var(--box);min-width:0}.src summary{cursor:pointer;padding:8px 11px;font-weight:600;overflow-wrap:anywhere}.src summary small{display:block;margin-left:14px}
-.src[open] summary{border-bottom:1px solid var(--line)}.src p{margin:0;padding:8px 11px;color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
+.src[open]>summary{border-bottom:1px solid var(--line)}.src p{margin:0;padding:8px 11px;color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
 .src pre{margin:0;padding:8px 0;overflow:auto;max-height:70vh;background:var(--panel);border-radius:0 0 6px 6px;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;tab-size:4}
 .src pre>div{width:max-content;min-width:100%;padding-right:14px;min-height:1.55em}.src pre>div::before{content:attr(data-n);display:inline-block;width:46px;margin-right:12px;text-align:right;color:var(--soft);user-select:none}
+.how{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}.src summary>span{overflow-wrap:anywhere}
+.src{margin:0}.codes.block{row-gap:0;align-items:stretch}.step{display:flex;flex-direction:column}.codes.block>.step{gap:0;display:flex}.step.in{border:1.5px dashed var(--line);border-width:0 1.5px;padding:0 12px}.step.first{border-top-width:1.5px;border-radius:10px 10px 0 0;padding-top:12px;margin-top:12px}.step.last{border-bottom-width:1.5px;border-radius:0 0 10px 10px;padding-bottom:12px}
+.step .wire{flex:1 0 16px;align-self:center}.step>.src{flex:none}.step>.bare{padding:8px 11px;font-weight:600}.plus{display:flex;align-items:center;justify-content:center;gap:8px;position:relative}.plus i{width:26px;height:26px;border:1.5px solid var(--line);border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:600;background:var(--box)}.plus span{position:absolute;left:calc(50% + 21px);color:var(--soft);font-size:12.5px}
+.uses{padding:10px 11px;display:grid;gap:8px;border-top:1px solid var(--line)}.uses .src{min-width:0}
 .src .off{opacity:.45}.src .k{color:var(--ck)}.src .s{color:var(--cs)}.src .d{color:var(--cn)}.src .c{color:var(--soft);font-style:italic}
 #info .code{margin-top:6px}
 .n,.box span.n{font-variant-numeric:tabular-nums;color:var(--ink)}.box span.n{margin-top:2px}.count small+small.n{margin-top:2px}.count>div:last-child{cursor:default}
@@ -373,29 +377,59 @@ function python(p,part){const pre=$("pre"),quiet=new Set(part.quiet||[]);pre.tab
 // a class starts with how it is made; what it does is in forward
 const begin=d=>{const pre=d.querySelector("pre"),f=pre&&[...pre.children].find(x=>/^\s*def forward\b/.test(x.textContent));if(f&&!pre.dataset.at){pre.dataset.at=1;pre.scrollTop=f.offsetTop-pre.offsetTop-8}};
 const partKey=(i,part)=>M[i].key+"|"+i+"|"+M[i].code.pieces[part.key].title;
+let codeAs="block";
+// one piece of code that opens where it stands. spot tells apart the same code in two places
+function piece(i,part,spot,title,label,more){
+ const p=M[i].code.pieces[part.key],d=$("details","src"),s=$("summary"),names=[...new Set(part.paths.filter(Boolean))],k=partKey(i,part)+spot;d.dataset.k=k;d.dataset.p=partKey(i,part);
+ s.append($("span","",title||p.title));const about=[title&&title!==p.title?p.title:"",label??names.slice(0,3).join(", ")+(names.length>3?` and ${names.length-3} more`:""),part.total?part.used===part.total?part.total===1?"its one step ran":`all ${part.total} steps ran`:`${part.used} of ${part.total} steps ran`:""].filter(Boolean).join(" · ");
+ if(about)s.append($("small","",about));d.append(s);
+ const fill=()=>{if(d.children.length>1)return;if(p.text==null)d.append($("p","",p.kept?"This code is not from transformers or PyTorch, so it was left out of this page. compare(..., code=True) puts it in.":"Python could not find this code."));
+  else d.append($("p","",`${p.where}, line ${p.first}`+(p.public?p.where.startsWith("torch")?" · PyTorch, BSD license":" · Hugging Face transformers, Apache 2.0 license":"")),python(p,part));
+  if(more)more(d)};
+ d.fill=fill;d.ontoggle=e=>{if(e.target!==d)return;if(d.open){opened.add(k);fill();begin(d)}else opened.delete(k);d.dispatchEvent(new CustomEvent("code",{bubbles:true}))};if(opened.has(k)){fill();d.open=true}return d}
 function codes(){
- const w=$("div","wrap"),V=shown(),g=$("div","codes");w.style.maxWidth="none";main.append(w);g.style.gridTemplateColumns=`repeat(${V.length},minmax(${V.length>1?380:300}px,1fr))`;
- const all=$("button","btn","Open all");w.append($("p","why","The real code on the computer that made this page. Faded lines did not run for this model on 4 tokens."),all,g);
+ const w=$("div","wrap"),V=shown(),g=$("div","codes "+codeAs);w.style.maxWidth="none";main.append(w);g.style.gridTemplateColumns=`repeat(${V.length},minmax(${V.length>1?380:300}px,1fr))`;
+ const all=$("button","btn","Open all"),bar=$("div","how"),seg=$("div","seg");seg.setAttribute("role","group");seg.setAttribute("aria-label","Show the code as");
+ [["block","Block"],["list","List"]].forEach(([v,t])=>{const b=$("button","",t);b.setAttribute("aria-pressed",codeAs===v);b.dataset.as=v;b.onclick=()=>{codeAs=v;draw();main.querySelector(`[data-as=${v}]`).focus()};seg.append(b)});bar.append(seg,all);
+ w.append($("p","why",(codeAs==="block"?"One block, from input to output. Click a box to see its code. ":"")+"This is the real code on the computer that made this page. Faded lines did not run for this model on 4 tokens."),bar,g);
  V.forEach(i=>{const e=$("div"),m=M[i],G=m.groups;e.append($("div","who",m.name));
   if(!m.code)e.append($("small","","The code of this model could not be read."));
   else if(G.length>1){const s=$("select");s.setAttribute("aria-label","Block of "+m.name);G.forEach((x,n)=>s.append(new Option(`${x.idx.length>1?"Blocks":"Block"} ${x.span}`,n,false,n===pick[i])));s.onchange=()=>{pick[i]=+s.value;blk[i]=G[pick[i]].idx[0];draw()};const d=$("div");d.append(s);e.append(d)}
   else e.append($("small","",m.n>1?`The same for all ${m.n} blocks`:""));g.append(e)});
- SECTIONS.forEach(([sec,title])=>{const lists=V.map(i=>M[i].code?M[i].code.groups[pick[i]].filter(p=>p.section===sec):[]);if(!lists.some(l=>l.length))return;
-  g.append($("h2","",title));V.forEach((i,c)=>{const col=$("div");g.append(col);lists[c].forEach(part=>{
-   const p=M[i].code.pieces[part.key],d=$("details","src"),s=$("summary","",p.title),names=[...new Set(part.paths.filter(Boolean))],k=partKey(i,part);d.dataset.k=k;
-   const about=[names.slice(0,3).join(", ")+(names.length>3?` and ${names.length-3} more`:""),part.total?part.used===part.total?part.total===1?"its one step ran":`all ${part.total} steps ran`:`${part.used} of ${part.total} steps ran`:""].filter(Boolean).join(" · ");
-   if(about)s.append($("small","",about));d.append(s);
-   const fill=()=>{if(d.children.length>1)return;if(p.text==null)d.append($("p","",p.kept?"This code is not from transformers or PyTorch, so it was left out of this page. compare(..., code=True) puts it in.":"Python could not find this code."));
-    else d.append($("p","",`${p.where}, line ${p.first}`+(p.public?p.where.startsWith("torch")?" · PyTorch, BSD license":" · Hugging Face transformers, Apache 2.0 license":"")),python(p,part))};
-   d.ontoggle=()=>{if(d.open){opened.add(k);fill();begin(d)}else opened.delete(k);label()};if(opened.has(k)){fill();d.open=true}col.append(d)})})});
- const label=()=>{const l=[...g.querySelectorAll("details")];all.textContent=l.length&&l.every(d=>d.open)?"Close all":"Open all"};
- all.onclick=()=>{const on=all.textContent==="Open all";g.querySelectorAll("details").forEach(d=>d.open=on)};label()}
+ codeAs==="block"?asBlock(V,g):asList(V,g);
+ const top=()=>[...g.querySelectorAll("details")].filter(d=>!d.parentElement.closest("details")),label=()=>{const l=top();all.hidden=!l.length;all.textContent=l.length&&l.every(d=>d.open)?"Close all":"Open all"};
+ g.addEventListener("code",label);all.onclick=()=>{const on=all.textContent==="Open all";top().forEach(d=>d.open=on)};label()}
+function asList(V,g){SECTIONS.forEach(([sec,title])=>{const lists=V.map(i=>M[i].code?M[i].code.groups[pick[i]].filter(p=>p.section===sec):[]);if(!lists.some(l=>l.length))return;
+ g.append($("h2","",title));V.forEach((i,c)=>{const col=$("div");g.append(col);lists[c].forEach(part=>col.append(piece(i,part,"")))})})}
+// the block as boxes: a row for every step, next to the same step of the other models
+function asBlock(V,g){
+ const R=lines(V.map(i=>M[i].code?M[i].groups[pick[i]].rows:[])),last=V.map((i,c)=>R.findLastIndex(r=>r.cells[c]));
+ const cell=(c,cls)=>{const e=$("div","step "+cls);g.append(e);return e};
+ V.forEach((i,c)=>{if(!M[i].code)return cell(c,"none");const e=cell(c,"in first"),part=M[i].code.groups[pick[i]].find(p=>p.section==="block");if(part)e.append(piece(i,part,"","The whole block",""))});
+ R.forEach(({cells},n)=>V.forEach((i,c)=>{const r=cells[c];if(!M[i].code||n>last[c])return cell(c,"none");const e=cell(c,"in"+(n===last[c]?" last":""));e.append(wire());if(!r)return;
+  if(r.d&&r.d.op==="+"){const o=$("div","plus");o.append($("i","","+"),$("span","",r.d.sub||""));return e.append(o)}
+  const title=r.rows?r.k==="attn"?"Attention":"MLP":r.d.title||r.d.op||"Step",{part,way}=partOf(i,r);
+  if(!part)return e.append($("div","src bare",title));
+  if(part.section==="block")return e.append(piece(i,part,"|"+n,title,"written in the block itself"));
+  e.append(piece(i,part,"|"+n,title,way,d=>{const own=M[i].code.groups[pick[i]].filter(p=>p!==part&&(p.by||p.paths).some(x=>p.by&&x===way||x.startsWith(way+".")));
+   if(own.length){const b=$("div","uses");b.append($("small","","It uses"));own.forEach(p=>b.append(piece(i,p,"|"+n+"+",null,p.by?"function":[...new Set(p.paths.filter(x=>x.startsWith(way+".")).map(x=>x.slice(way.length+1)))].slice(0,4).join(", "))));d.append(b)}}))}))}
+// the code behind one step of the block, and the name of the layer it belongs to
+function partOf(i,r){const m=M[i],G=m.code.groups[pick[i]],root=m.path+"."+m.groups[pick[i]].idx[0]+".",at=w=>G.find(p=>p.section!=="functions"&&p.paths.includes(w));
+ const ways=(r.rows?r.rows.map(x=>x.d):[r.d]).flatMap(d=>d&&d.pair?d.pair:[d]).flatMap(d=>d&&d.info||[]).filter(x=>x.path.startsWith(root)).map(x=>x.path.slice(root.length).split(":")[0].split("."));
+ if(!ways.length){       // no layer ran in it, such as in a forward of your own: take the part that is known to do this
+  const deep=p=>Math.min(...p.paths.map(x=>x.split(".").length)),own=r.rows&&G.filter(p=>p.section===r.k).sort((a,b)=>deep(a)-deep(b))[0];
+  return own?{part:own,way:own.paths[0]}:{part:at(""),way:""}}
+ let way=ways.reduce((a,b)=>{let n=0;while(n<a.length&&a[n]===b[n])n++;return a.slice(0,n)});
+ // a lone Linear is not the whole attention or MLP: what holds it is
+ if(r.rows)while(way.length&&(!at(way.join("."))||at(way.join(".")).section==="torch"))way=way.slice(0,-1);
+ way=way.join(".");return{part:at(way)||at(""),way}}
 // from a box in the drawing to its code
 function codeOf(i,infos){const m=M[i],G=m.code&&m.code.groups[pick[i]];if(!G)return null;const root=m.path+"."+m.groups[pick[i]].idx[0];
  for(const x of infos||[]){if(x.path!==root&&!x.path.startsWith(root+"."))continue;const way=x.path.slice(root.length+1).split(":")[0];const at=w=>G.find(p=>p.section!=="functions"&&p.paths.includes(w)),p=at(way);
   // a plain layer such as Linear says little: show the part that uses it
   if(p)return (p.section==="torch"||m.code.pieces[p.key].where.endsWith("pytorch_utils.py"))&&at(way.split(".").slice(0,-1).join("."))||p}return null}
-function showCode(i,part){const k=partKey(i,part);opened.add(k);view="code";draw();const d=[...main.querySelectorAll("details")].find(d=>d.dataset.k===k);if(d){d.scrollIntoView({block:"center"});d.querySelector("summary").focus({preventScroll:true})}}
+function showCode(i,part){const k=partKey(i,part);view="code";draw();const up=[...main.querySelectorAll("details")],home=up.find(d=>d.dataset.p===k);if(!home&&codeAs==="block")up.filter(d=>!d.parentElement.closest("details")).forEach(d=>d.fill());
+ const d=home||[...main.querySelectorAll("details")].find(d=>d.dataset.p===k);if(d){for(let x=d;x;x=x.parentElement.closest("details"))x.open=true;d.scrollIntoView({block:"center"});d.querySelector("summary").focus({preventScroll:true})}}
 // ---- how much memory it takes to run, for a length and batch you pick
 const est={tokens:8000,batch:1,bits:16},bytes=x=>x>=1e9?(x/1e9).toFixed(1)+" GB":x>=1e6?(x/1e6).toFixed(0)+" MB":(x/1e3).toFixed(0)+" KB";
 function estimate(w){
@@ -410,12 +444,12 @@ function estimate(w){
    out.append($("div","",M[i].name),t,n)})};show()}
 // what you chose stays after a refresh, for as long as these models are open on localhost
 const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params"];let ready=false;
-function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
+function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,code:codeAs,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
 function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
   const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
   known.forEach(([x,on,b])=>{const i=at(x);vis[i]=on!==false;if(b>=0&&b<M[i].n){blk[i]=b;pick[i]=M[i].groups.findIndex(g=>g.idx.includes(b))}});
   if(!shown().length)vis[order[0]]=true;base=Math.max(0,at(k.base));if(!vis[base])base=shown()[0];BOXES.forEach((b,i)=>id(b).checked=k.boxes[i]??id(b).checked);if([...id("bits").options].some(o=>o.value===k.bits))id("bits").value=k.bits;
-  if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
+  if(k.code==="list")codeAs="list";if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
 function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
  const d=!["diff","stats","blocks","code"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks"||view==="code";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("in").hidden=!d||!counts();id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;

@@ -1225,3 +1225,43 @@ def test_functions_know_which_layer_calls_them():
     d = inspect_model(llama(), "x")
     assert code_of(d, "apply_rotary_pos_emb")[1]["by"] == ["self_attn"]
     assert code_of(d, "rotate_half")[1]["by"] == ["self_attn"]          # called by a function that the attention calls
+
+
+# ---- the same block in several places
+def repeated(pick):
+    model = llama()
+    kept = [model.model.layers[i] for i in pick]
+    model.model.layers = torch.nn.ModuleList(kept)
+    model.config.num_hidden_layers = len(pick)
+    return model, kept
+
+
+def test_a_block_that_is_in_the_list_twice():
+    model, kept = repeated([0, 1, 0, 1])
+    d = inspect_model(model, "x")
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert d["n"] == 4 and d["runs"] == 1 and d["same"] == [0, 1, 0, 1] and d["repeats"] == "only 2 different ones, each used 2 times"
+    assert len(d["groups"]) == 1 and d["groups"][0]["rest"] is None and len(d["code"]["groups"]) == 1
+    assert d["size"]["n"] == sum(p.numel() for p in model.parameters()) == sum(d["share"])     # every weight counted once
+    assert "only 2 different ones" in fact(d, "Sizes", "Blocks")[0]
+    assert any("KV cache" in x for x in d["check"]["said"])
+    assert all(a is b for a, b in zip(model.model.layers, kept))                               # the model is as it was
+
+
+def test_one_block_twice_in_a_row():
+    model, _ = repeated([0, 1, 1])
+    d = inspect_model(model, "x")
+    assert d["check"]["ok"] and d["same"] == [0, 1, 1] and d["repeats"] == "only 2 different ones"
+
+
+def test_the_model_is_put_back_after_an_error():
+    model, kept = repeated([0, 1, 0])
+    model.model.norm.forward = lambda x: 1 / 0
+    with pytest.raises(RuntimeError):
+        inspect_model(model, "x")
+    assert all(a is b for a, b in zip(model.model.layers, kept))
+
+
+def test_blocks_that_differ_are_not_called_repeated():
+    d = inspect_model(llama(), "x")
+    assert d["same"] is None and d["repeats"] is None

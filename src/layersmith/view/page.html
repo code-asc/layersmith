@@ -95,7 +95,7 @@ ul.why{margin:10px 0 0;padding-left:20px;display:grid;gap:6px;max-width:95ch}.wh
 .src[open]>summary{border-bottom:1px solid var(--line)}.src p{margin:0;padding:8px 11px;color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
 .src pre{margin:0;padding:8px 0;overflow:auto;max-height:70vh;background:var(--panel);border-radius:0 0 6px 6px;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;tab-size:4}
 .src pre>div{width:max-content;min-width:100%;padding-right:14px;min-height:1.55em}.src pre>div::before{content:attr(data-n);display:inline-block;width:46px;margin-right:12px;text-align:right;color:var(--soft);user-select:none}
-.how{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}.src summary>span{overflow-wrap:anywhere}
+.count small.warn{color:var(--hi);font-weight:600}.how{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}.src summary>span{overflow-wrap:anywhere}
 .src{margin:0}.codes.block{row-gap:0;align-items:stretch}.step{display:flex;flex-direction:column}.codes.block>.step{gap:0;display:flex}.step.in{border:1.5px dashed var(--line);border-width:0 1.5px;padding:0 12px}.step.first{border-top-width:1.5px;border-radius:10px 10px 0 0;padding-top:12px;margin-top:12px}.step.last{border-bottom-width:1.5px;border-radius:0 0 10px 10px;padding-bottom:12px}
 .step .wire{flex:1 0 16px;align-self:center}.step>.src{flex:none}.step>.bare{padding:8px 11px;font-weight:600}.plus{display:flex;align-items:center;justify-content:center;gap:8px;position:relative}.plus i{width:26px;height:26px;border:1.5px solid var(--line);border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:600;background:var(--box)}.plus span{position:absolute;left:calc(50% + 21px);color:var(--soft);font-size:12.5px}
 .uses{padding:10px 11px;display:grid;gap:8px;border-top:1px solid var(--line)}.uses .src{min-width:0}
@@ -244,9 +244,9 @@ const room=x=>mem(+id("bits").value?x.n*id("bits").value/8:x.b),few=n=>n<1e4?n.t
 const load=x=>+id("bits").value?x.n:x.b,share=(x,all)=>{const p=all?x/all*100:0;return !p?"0%":p<.01?"under 0.01%":(p<1?p.toFixed(2):p.toFixed(1))+"%"};
 function cost(d,i,zone){const m=M[i],g=m.groups[pick[i]],T=load(m.size),k=g.idx.length;
  if(!d.n)return /same weights as/.test(d.sub||"")?"0% extra: it uses the weights of the embedding":"0%: this step has no weights";
- return `${share(load(d),T)} of the whole model (${room(d)} of ${room(m.size)})`+(zone!=="block"?"":`\n${share(load(d),load(g))} of this block`+(k>1&&!g.also?`\n${share(load(d)*k,T)} of the model for all ${k} blocks like this one`:""))}
+ return `${share(load(d),T)} of the whole model (${room(d)} of ${room(m.size)})`+(zone!=="block"?"":`\n${share(load(d),load(g))} of this block`+(k>1&&!g.also&&!m.same?`\n${share(load(d)*k,T)} of the model for all ${k} blocks like this one`:""))}
 function blockCost(i,n){const m=M[i],T=load(m.size),g=m.groups.find(x=>x.idx.includes(n)),all=m.groups.reduce((a,x)=>a+load(x)*x.idx.length,0);
- return `${share(load(g),T)} of the whole model (${room(g)} of ${room(m.size)})`+(m.groups.some(x=>x.also)?"":`\n${share(all,T)} for all ${m.n} blocks`)}
+ return `${share(load(g),T)} of the whole model (${room(g)} of ${room(m.size)})`+(m.same||m.groups.some(x=>x.also)?"":`\n${share(all,T)} for all ${m.n} blocks`)}
 const wire=t=>$("div","wire"+(t?" tip":""));
 // every frame is one K, V head with the Q heads that use it
 function groups(s){const w=$("span","hm"),m=$("span","hgs"),k=$("span","hk"),key=(c,t)=>{const e=$("span");e.append($("i",c),t);return e};m.setAttribute("aria-hidden","true");
@@ -287,8 +287,8 @@ function drawing(){
    const m=$("div","map"),sq=$("div","sq"),arrow=(t,l,n)=>{const b=$("button","step",t);b.setAttribute("aria-label",l+" of "+M[i].name);b.disabled=n<0||n>=M[i].n;b.onclick=()=>go(n);return b};
    m.append(arrow("‹","Previous block",k-1));
    for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");hint(t,`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k)+"\n"+blockCost(i,n));t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
-   m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
-   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
+   m.append(sq,arrow("›","Next block",k+1));if(M[i].repeats)w.append($("small","warn",M[i].repeats));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
+   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));const twin=M[i].same?M[i].same.flatMap((x,n)=>x===M[i].same[k]&&n!==k?[n]:[]):[];if(twin.length)w.append($("small","warn",`the very same weights as block ${twin.join(", ")}`));else if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};

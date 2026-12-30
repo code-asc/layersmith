@@ -1,4 +1,6 @@
 """Runs a model once on 4 tokens and writes down every step it takes."""
+import contextlib
+import copy
 import inspect
 import json
 import math
@@ -179,6 +181,37 @@ def _find_blocks(model):
     if best is None:
         raise ValueError(f"{type(model).__name__}: could not find its list of blocks")
     return best[0], best[1]
+
+
+@contextlib.contextmanager
+def _apart(blocks):
+    """Gives [the first place of the block that stands at each place]. The same block can be in the list twice, for example after pruning.
+
+    While the model is read, a repeated block is replaced by a copy that uses the very same weights, so that every place can be followed.
+    """
+    first, was = {}, list(blocks)
+    same = [first.setdefault(id(b), i) for i, b in enumerate(was)]
+    try:
+        for i, b in enumerate(was):
+            if same[i] != i:
+                try:
+                    blocks[i] = copy.deepcopy(b, {id(t): t for t in (*b.parameters(), *b.buffers())})
+                except Exception:           # cannot be copied: it is read as one block that runs several times
+                    blocks[i] = b
+        yield same
+    finally:
+        for i, b in enumerate(was):
+            if blocks[i] is not b:
+                blocks[i] = b
+
+
+def _repeats(same):
+    """In words: how many of the blocks are different ones. None if all are."""
+    kinds = {i: same.count(i) for i in dict.fromkeys(same)}
+    if len(kinds) == len(same):
+        return None
+    times = set(kinds.values())
+    return f"only {len(kinds)} different ones" + (f", each used {times.pop()} times" if len(times) == 1 else "")
 
 
 def _signature(block):
@@ -1674,6 +1707,11 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     cfg = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
     name = str(name or "").strip() or str(getattr(model.config, "_name_or_path", "") or type(model).__name__).rstrip("/").split("/")[-1]
     blocks_name, blocks = _find_blocks(model)
+    with _apart(blocks) as same:
+        return _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell) | repo
+
+
+def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     n = len(blocks)
     with tqdm(total=3 * n, desc=name, disable=not progress,
               bar_format="{desc}: {percentage:3.0f}%|{bar}| {elapsed}{postfix}") as bar:
@@ -1812,7 +1850,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     hidden = _cfg(cfg, "hidden_size", "n_embd", "d_model")
     whole = _tally(model.parameters())
     total = whole["n"]
-    part = lambda role: sum(_count(b.get_submodule(n)) for b, r in zip(blocks, roles) for n, x in r.items() if x == role)
+    part = lambda role: _tally({id(p): p for b, r in zip(blocks, roles) for n, x in r.items() if x == role for p in b.get_submodule(n).parameters()}.values())["n"]
     attn_p, mlp_p = part("attn"), part("mlp")
     pos = [x.get("pos") for x in info]
     place = ", ".join(k if pos.count(k) == len(pos) else f"{k} in {pos.count(k)} of {len(pos)} blocks"
@@ -1837,6 +1875,11 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
     check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, sure, lost)
+    repeats = _repeats(same)
+    if repeats:
+        check["said"].append(f"The list has {len(blocks)} blocks, but {repeats}: the same block, with the same weights, stands in several places. "
+                             "If you did not mean that, look at how the list was put together. With a KV cache, such as in generate(), these "
+                             "places can get in each other's way, because they store K and V under the same number.")
     if held:
         check["said"].append(f"{', '.join(list(held.values())[:3])}: held by the model itself, outside any layer, so there is no box for it.")
     loaded = _loaded_as(model)
@@ -1871,7 +1914,8 @@ def inspect_model(model, name=None, progress=False, _tell=None):
         "Sizes": [
             num("Parameters", total, _big(total)),
             ["Parameters in a block", " to ".join(dict.fromkeys((_big(sizes[0]), _big(sizes[-1])))), sum(sizes) / len(sizes)],
-            num("Blocks", len(blocks), str(len(blocks)) + (f", {len(groups)} different kinds" if len(groups) > 1 else "")),
+            num("Blocks", len(blocks), str(len(blocks)) + (f", {repeats}" if repeats else "") + (
+                f", {len(groups)} different kinds" if len(groups) > 1 else "")),
             num("Token vector size", hidden),
             each("Q heads", lambda x: x.get("heads")),
             each("K, V heads", lambda x: x.get("kv")),
@@ -1898,4 +1942,5 @@ def inspect_model(model, name=None, progress=False, _tell=None):
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check, "runs": max(map(abs, times)),
-            "code": code, "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}
+            "same": same if repeats else None, "repeats": repeats,
+            "code": code, "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share]}

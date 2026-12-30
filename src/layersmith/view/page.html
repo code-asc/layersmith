@@ -88,6 +88,7 @@ main{overflow-x:auto;padding:14px 16px 24px}
 .map button.on{background:var(--ink);height:24px}
 .map .step,.map .step:hover{width:22px;height:24px;background:none;font-size:18px;line-height:1}.map .step:disabled{opacity:.3;cursor:default}
 .gap{height:10px}
+.n,.box span.n{font-variant-numeric:tabular-nums;color:var(--ink)}.box span.n{margin-top:2px}.count small+small.n{margin-top:2px}.count>div:last-child{cursor:default}
 h2{font-size:16px;margin:26px 0 6px}h2:first-child{margin-top:0}
 .wrap{max-width:1500px;margin:auto}.wrap>p{margin:0 0 18px;color:var(--soft)}.wrap>p+h2{margin-top:0}
 table{border-collapse:collapse;width:100%}
@@ -123,7 +124,7 @@ td.hi{background:var(--hibg)}td small{display:block;color:var(--hi);font-size:12
 .peak{color:var(--soft);font-size:12.5px;font-variant-numeric:tabular-nums}
 .keys{display:flex;flex-wrap:wrap;gap:2px 18px;color:var(--soft);font-size:12.5px;margin:0 0 6px}.keys i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
 .est{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:4px}.est label{display:inline-flex;gap:7px;align-items:center}
-#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:6px;padding:5px 9px;font-size:12.5px;white-space:pre-line;max-width:260px}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:6px;padding:5px 9px;font-size:12.5px;white-space:pre-line;max-width:320px}
 details{margin-top:18px}summary{cursor:pointer}.scroll{overflow-x:auto}
 [hidden]{display:none!important}
 </style>
@@ -157,7 +158,9 @@ paint();OS.addEventListener("change",paint);
  <button id="mini" type="button" hidden><span><b></b><i></i></span><span class="track"><i></i></span><small><span></span><u>Show details</u></small></button>
  <div><span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
   <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
-  <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label></div>
+  <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label>
+  <label class="opt" data-draw><input type="checkbox" id="params" checked>Show parameters</label>
+  <span class="opt" data-draw id="in"><label for="bits">Size in memory</label> <select id="bits"><option value="0">as loaded</option><option value="32">in 32-bit</option><option value="16">in 16-bit</option><option value="8">in 8-bit</option><option value="4">in 4-bit</option></select></span></div>
  <div id="chips" role="group" aria-label="Models to show"></div>
  <section id="drop" role="group" aria-label="Remove a model" hidden><b id="dropname"></b><p id="dropnote"></p>
   <label id="dropfiles" hidden><input type="checkbox" id="dropdel"><span><span id="dropsize"></span><small>All your projects share these files. This cannot be undone, but you can download them again.</small></span></label>
@@ -172,6 +175,7 @@ const WHAT={
 "proj":"Changes the size of the token vectors.","norm":"Brings each token's numbers back to a steady size.",
 "n1":"Brings each token's numbers to a steady size before the next part.","n2":"Steadies the output of attention before it is added to the token.",
 "n3":"Brings each token's numbers to a steady size before the MLP.","n4":"Steadies the output of the MLP before it is added to the token.","n5":"Steadies the token after the MLP result was added.",
+"addpos":"Adds the row for the position to the row for the token.",
 "add1":"Adds the result to the token as it was before. Nothing is overwritten.","add2":"Adds the result to the token as it was before. Nothing is overwritten.",
 "head":"Gives every word in the vocabulary a score.","logits":"The raw scores. Softmax turns them into chances for the next token.",
 "attn.input":"What attention receives: one vector for each token.","mlp.input":"What the MLP receives: one vector for each token.",
@@ -220,22 +224,32 @@ function plan(V){const out=[],push=(lists,zone,sec)=>lines(lists).forEach(({k,ce
   if(k==="attn"||k==="mlp")push(cells.map(c=>c?c.rows:[]),"block",k);else out.push({k,zone:"block",cells:cells.map(x=>x&&x.d)})});
  push(V.map(i=>M[i].post),"post");return out}
 const about=r=>WHAT[r.sec?r.sec+"."+r.k:r.k]||"";
+// parameters, and the memory they take in the chosen type
+const mem=x=>{for(const [s,u] of [[1e9,"GB"],[1e6,"MB"],[1e3,"KB"]])if(x>=s)return (x/s).toFixed(x>=100*s?0:1)+"\u00a0"+u;return Math.round(x)+"\u00a0B"};
+const room=x=>mem(+id("bits").value?x.n*id("bits").value/8:x.b),few=n=>n<1e4?n.toLocaleString("en"):n<1e6?(n/1e3).toFixed(2)+"K":big(n),amount=x=>`${few(x.n)} parameter${x.n===1?"":"s"}, ${room(x)}`,counts=()=>id("params").checked;
+// what share of the model's memory something takes
+const load=x=>+id("bits").value?x.n:x.b,share=(x,all)=>{const p=all?x/all*100:0;return !p?"0%":p<.01?"under 0.01%":(p<1?p.toFixed(2):p.toFixed(1))+"%"};
+function cost(d,i,zone){const m=M[i],g=m.groups[pick[i]],T=load(m.size),k=g.idx.length;
+ if(!d.n)return /same weights as/.test(d.sub||"")?"0% extra: it uses the weights of the embedding":"0%: this step has no weights";
+ return `${share(load(d),T)} of the whole model (${room(d)} of ${room(m.size)})`+(zone!=="block"?"":`\n${share(load(d),load(g))} of this block`+(k>1&&!g.also?`\n${share(load(d)*k,T)} of the model for all ${k} blocks like this one`:""))}
+function blockCost(i,n){const m=M[i],T=load(m.size),g=m.groups.find(x=>x.idx.includes(n)),all=m.groups.reduce((a,x)=>a+load(x)*x.idx.length,0);
+ return `${share(load(g),T)} of the whole model (${room(g)} of ${room(m.size)})`+(m.groups.some(x=>x.also)?"":`\n${share(all,T)} for all ${m.n} blocks`)}
 const wire=t=>$("div","wire"+(t?" tip":""));
 // every frame is one K, V head with the Q heads that use it
 function groups(s){const w=$("span","hm"),m=$("span","hgs"),k=$("span","hk"),key=(c,t)=>{const e=$("span");e.append($("i",c),t);return e};m.setAttribute("aria-hidden","true");
  if(s.text)w.append($("strong","",s.text),$("span","",s.why));
  for(let n=0;n<s.drawn;n++){const g=$("span","hg");g.style.gridTemplateColumns=`repeat(${Math.min(s.each,8)},9px)`;g.append($("i","kv"));for(let q=0;q<s.each;q++)g.append($("i","q"));m.append(g)}
  k.append(key("kv","K, V head"),key("q","Q head"));w.append(m);if(s.more)w.append($("span","",s.more));w.append(k);return w}
-function box(d,hi,go,noSize){const b=$("button","box"+(hi?" hi":""));b.append($("b","",d.title));if(d.sub)b.append($("span","",d.sub));if(d.split)b.append(groups(d.split));
+function box(d,hi,go,noSize){const b=$("button","box"+(hi?" hi":""));b.append($("b","",d.title));if(d.sub)b.append($("span","",d.sub));if(d.split)b.append(groups(d.split));if(d.n&&counts())b.append($("span","n",amount(d)));
  if(d.out&&id("sizes").checked&&!noSize)b.append($("em","",d.out.replace(/, (?=[QKV] )/g,"\n")));b.onclick=go;return b}
-function fill(c,d,ref,first,go,i){
+function fill(c,d,ref,first,go,i,zone){const say=(e,x)=>{hint(e,cost(x,i,zone));return e};
  if(!d){if(c.dataset.lanes){const p=$("div","pair");for(let n=0;n<2;n++){const k=$("div");k.append($("div","pass"));p.append(k)}c.append(p)}else c.append($("div","pass"));return}
  const hi=id("hi").checked&&ref!==d&&!same(ref,d,base,i);
- if(d.label){c.append(wire());const l=$("div","lab"+(hi?" hi":""),d.label);if(d.sub)l.append($("small","",d.sub));c.append(l);return}
+ if(d.label){c.append(wire());const l=$("div","lab"+(hi?" hi":""),d.label);if(d.sub)l.append($("small","",d.sub));if(d.n&&counts()){l.append($("small","n",amount(d)));if(d.rest)l.append($("small","",`${few(d.rest.n)} of them in ${d.rest.names}, not in a box`))}if(d.n)say(l,d);c.append(l);return}
  if(d.op){if(d.op==="×"&&c.dataset.two)c.append($("div","join"));c.append(wire(true));const o=$("button","op");o.setAttribute("aria-label",d.sub);const s=$("span","",d.sub);if(d.out&&id("sizes").checked)s.append($("em","",d.out));
   o.append($("i",hi?"hi":"",d.op),s);o.onclick=go;c.append(o);return}
- if(d.pair){const p=$("div","pair");d.pair.forEach(x=>{const k=$("div");if(x)k.append(wire(true),box(x,hi,go));else k.append($("div","pass"));p.append(k)});c.append(p);return}
- if(!first)c.append(wire(true));c.append(box(d,hi,go))}
+ if(d.pair){const p=$("div","pair");d.pair.forEach(x=>{const k=$("div");if(x)k.append(wire(true),say(box(x,hi,go),x));else k.append($("div","pass"));p.append(k)});c.append(p);return}
+ if(!first)c.append(wire(true));c.append(say(box(d,hi,go),d))}
 // did the drawing pass its checks against what the model really did
 function proof(i){const c=M[i].check,b=$("button","proof"+(c.ok?"":" part"),c.ok?"Checked":"Partly read");b.setAttribute("aria-label",`${M[i].name}: ${c.ok?"checked":"partly read"}. Show why.`);
  b.onclick=()=>{if(cur!=null)choose(cur);if(info.dataset.of===String(i)&&!info.hidden){info.hidden=true;return}
@@ -249,7 +263,7 @@ function drawing(){
  V.forEach((i,c)=>{const e=$("div","cell"),h=$("div","head"),name=$("div","name",M[i].name);
   const go=(t,l,to)=>{const b=$("button","move",t);b.setAttribute("aria-label",`Move ${M[i].name} ${l}`);b.disabled=to==null;b.onclick=()=>{move(i,to);const [x,y]=main.querySelectorAll(".head")[shown().indexOf(i)].querySelectorAll(".move");(l==="left"?x.disabled?y:x:y.disabled?x:y).focus()};return b};
   if(V.length>1)h.append(go("←","left",V[c-1]),name,go("→","right",V[c+1]));else h.append(name);
-  drags(e,i);e.append(h,$("div","cls",M[i].cls),proof(i),$("div","gap"));put(e,c,row)});row++;
+  drags(e,i);e.append(h,$("div","cls",M[i].cls),...(counts()?[$("div","cls n",amount(M[i].size)+(+id("bits").value?` in ${id("bits").value}-bit`:` in ${M[i].loaded}`))]:[]),proof(i),$("div","gap"));put(e,c,row)});row++;
  let R=plan(V);
  if(id("only").checked)R=R.filter(r=>r.cells[0]&&r.cells[0].label||!r.cells.every((d,c)=>same(d,r.cells[0],V[c],V[0])));
  if(view!=="all")R=R.filter(r=>r.sec===view);
@@ -259,8 +273,9 @@ function drawing(){
    const others=mine.length-1,note=M[i].n===1?"":!others?"no other block is built like this":others===M[i].n-1?`same as the other ${others}`:`same as ${others} of the other ${M[i].n-1}`;
    const m=$("div","map"),sq=$("div","sq"),arrow=(t,l,n)=>{const b=$("button","step",t);b.setAttribute("aria-label",l+" of "+M[i].name);b.disabled=n<0||n>=M[i].n;b.onclick=()=>go(n);return b};
    m.append(arrow("‹","Previous block",k-1));
-   for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");t.title=`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k);t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
+   for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");hint(t,`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k)+"\n"+blockCost(i,n));t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
    m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
+   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};
@@ -268,7 +283,7 @@ function drawing(){
   if(r.sec)(range[r.sec]??=[row,row])[1]=row+1;
   const n=rows.length,step=!r.cells.some(d=>d&&d.label);r.els=[];
   r.cells.forEach((d,c)=>{const e=$("div","cell");if(d)lanes[c]=!!d.pair;else if(lanes[c]&&r.sec==="mlp")e.dataset.lanes=1;if(d&&d.op==="×"&&rows.some(q=>q.sec===r.sec&&q.k==="act"&&q.cells[c]&&q.cells[c].pair))e.dataset.two=1;
-   fill(e,d,b<0?d:r.cells[b],r.k==="embed",()=>choose(n),V[c]);put(e,c,row);r.els.push(e)});
+   fill(e,d,b<0?d:r.cells[b],r.k==="embed",()=>choose(n),V[c],r.zone);put(e,c,row);r.els.push(e)});
   if(step)rows.push(r);row++});
  if(prev==="block")close();
  grid.querySelectorAll(".panel").forEach(e=>grid.prepend(e));grid.querySelectorAll(".frame").forEach(e=>grid.prepend(e));
@@ -284,7 +299,9 @@ function choose(n,move){
  V.forEach((i,c)=>{const e=$("div"),d=r.cells[c];e.append($("small","",M[i].name));
   if(!d)e.append($("div","","Does not have this step."));
   else(d.pair?d.pair.filter(Boolean):[d]).forEach(x=>{e.append($("b","",x.title||(x.op==="+"?"Add":"Multiply")));if(x.sub)e.append($("small","",x.sub.replace(/\n/g,", ")));
-   (x.info||[]).forEach(m=>{e.append($("code","",r.zone==="block"?m.path.replace(M[i].path+"."+M[i].groups[pick[i]].idx[0],M[i].path+"."+blk[i]):m.path),$("small","",[m.cls,m.shape,m.params&&m.params+" weights"].filter(Boolean).join(", ")))});
+   (x.info||[]).forEach(m=>{e.append($("code","",r.zone==="block"?m.path.replace(M[i].path+"."+M[i].groups[pick[i]].idx[0],M[i].path+"."+blk[i]):m.path),$("small","",[m.cls,m.shape,m.n&&`${m.n.toLocaleString("en")} parameters, ${room(m)}`].filter(Boolean).join(", ")))});
+   if(x.n&&x.info.length>1)e.append($("small","",`Together ${x.n.toLocaleString("en")} parameters, ${room(x)}`));
+   if(x.n)e.append($("small","",cost(x,i,r.zone).replace(/\n/g,", ")));
    if(x.note)e.append($("small","",x.note));if(x.out)e.append($("small","","Result for 4 tokens: "+x.out))});g.append(e)});
  info.append(g);info.hidden=false;if(move)r.els[0].scrollIntoView({block:"center",behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"})}
 const ratio=(a,b)=>{const x=a/b;return `${x>=100?Math.round(x):+x.toFixed(x<2?2:1)}×`};
@@ -328,7 +345,7 @@ function perBlock(){
   const g=$("div","meas");g.style.gridTemplateColumns=`repeat(${V.length},minmax(170px,1fr))`;w.append(g);
   V.forEach(i=>{const c=$("div"),p=$("div","plot"),B=M[i].blocks,vals=B.map(q.v),hi=Math.max(...vals.map(x=>x??0)),at=vals.indexOf(hi),even=vals.every(x=>x===hi);
    c.append($("div","",M[i].name));
-   B.forEach((b,n)=>{const v=vals[n],e=$("button"),t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q.parts?`\nAttention ${q.f(b.attn)}, MLP ${q.f(b.mlp)}, other ${q.f(b.other)}`:"");
+   B.forEach((b,n)=>{const v=vals[n],e=$("button"),t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q.parts?`, ${share(v,M[i].size.n)} of the whole model\nAttention ${q.f(b.attn)}, MLP ${q.f(b.mlp)}, other ${q.f(b.other)}`:"");
     e.setAttribute("aria-label",`${M[i].name}, ${t.replace("\n",". ")}. Show this block.`);hint(e,t);
     (q.parts?q.parts(b):[[v,"var(--p0)"]]).forEach(([x,col])=>{if(!x||x/top<.004&&q.parts)return;const s=$("i");s.style.cssText=`height:${Math.max(x/top*78,1)}px;background:${col}`;e.append(s)});
     e.onclick=()=>{blk[i]=n;pick[i]=M[i].groups.findIndex(x=>x.idx.includes(n));view="all";draw();scrollTo(0,0)};p.append(e)});
@@ -350,16 +367,16 @@ function estimate(w){
    if(k)n.append($("span","","Together "+bytes(w+k)));if(m.longest&&m.longest<est.tokens)n.append($("span","",`Made for at most ${m.longest.toLocaleString("en")} tokens`));
    out.append($("div","",M[i].name),t,n)})};show()}
 // what you chose stays after a refresh, for as long as these models are open on localhost
-const KEEP="layersmith-choices",BOXES=["hi","only","sizes"];let ready=false;
-function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
+const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params"];let ready=false;
+function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
 function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
   const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
   known.forEach(([x,on,b])=>{const i=at(x);vis[i]=on!==false;if(b>=0&&b<M[i].n){blk[i]=b;pick[i]=M[i].groups.findIndex(g=>g.idx.includes(b))}});
-  if(!shown().length)vis[order[0]]=true;base=Math.max(0,at(k.base));if(!vis[base])base=shown()[0];BOXES.forEach((b,i)=>id(b).checked=!!k.boxes[i]);
+  if(!shown().length)vis[order[0]]=true;base=Math.max(0,at(k.base));if(!vis[base])base=shown()[0];BOXES.forEach((b,i)=>id(b).checked=k.boxes[i]??id(b).checked);if([...id("bits").options].some(o=>o.value===k.bits))id("bits").value=k.bits;
   if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
 function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
- const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
+ const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("in").hidden=!d||!counts();id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
  g.querySelectorAll(".step,.move,.proof").forEach(x=>x.remove());
@@ -376,7 +393,7 @@ id("saver").onkeydown=e=>{if(id("savemenu").hidden)return;const l=items(),n=l.in
 id("saver").addEventListener("focusout",e=>{if(e.relatedTarget&&!id("saver").contains(e.relatedTarget))menu(false)});addEventListener("pointerdown",e=>{if(!id("saver").contains(e.target))menu(false)});
 const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.t===theme);b.onclick=()=>{theme=b.dataset.t;try{localStorage.setItem("layersmith-theme",theme)}catch(e){}paint();themes()}});themes();
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
-sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes"].forEach(k=>id(k).onchange=draw);
+sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes","params","bits"].forEach(k=>id(k).onchange=draw);
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.dataset.v;draw();scrollTo(0,0)});
 function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));chip(i);several()}
 function chip(i){const m=M[i],e=$("span","opt"),l=$("label"),c=$("input");c.type="checkbox";c.checked=vis[i];c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);e.append(l);
@@ -462,7 +479,7 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
  settings({});
  // opened or reloaded while a model loads: pick it up again
  ask("/progress").then(j=>{if(j.state==="working"){start(j.name);follow()}else if(j.models>M.length)location.reload()}).catch(()=>{})}
-id("sizes").checked=START.sizes;M.slice().forEach(add);
+id("sizes").checked=START.sizes;id("params").checked=START.params!==false;id("bits").value=START.bits||0;M.slice().forEach(add);
 addEventListener("keydown",e=>{if(cur==null||/SELECT|INPUT/.test(e.target.tagName))return;const n=e.key==="ArrowDown"?cur+1:e.key==="ArrowUp"?cur-1:null;if(e.key==="Escape")choose(cur);else if(n!=null&&rows[n]){e.preventDefault();choose(n,true)}});
 recall();bases();draw();
 </script></body></html>

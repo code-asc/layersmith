@@ -36,8 +36,8 @@ def _in_notebook():
         return False
 
 
-def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, theme="auto",
-            save=None, height=900, progress=False):
+def compare(models, *, picture=False, localhost=False, port=None, part="all", block=0, sizes=False, params=True, bits=None,
+            theme="auto", save=None, height=900, progress=False):
     """Draw the architecture of one or more Hugging Face models side by side.
 
     models     loaded models or Hugging Face names, as a list or as {"your name": model}
@@ -47,6 +47,8 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     part       "all", "attention" or "mlp"
     block      which block to show first
     sizes      also show the size of the result after each step
+    params     show the number of parameters of every layer and block, and the memory they take
+    bits       work that memory out for 32, 16, 8 or 4-bit weights (default: the type they were loaded in)
     theme      "light", "dark" or "auto" (the page follows your system, a picture is light)
     save       also write a file: .png, .svg or .pdf for a picture, .html for the page,
                .json, .csv or .md for the numbers
@@ -61,6 +63,8 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
         raise ValueError("port only works together with localhost=True.")
     if part not in _PARTS:
         raise ValueError('part must be "all", "attention" or "mlp".')
+    if bits not in (None, 32, 16, 8, 4):
+        raise ValueError("bits must be 32, 16, 8 or 4.")
     if theme not in ("auto", "light", "dark"):
         raise ValueError('theme must be "auto", "light" or "dark".')
     kind = Path(save).suffix.lower() if save else None
@@ -72,7 +76,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
     if not pairs:
         raise ValueError("Give at least one model.")
     data = [inspect_model(m, name, progress) for name, m in pairs]
-    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "theme": theme}
+    start = {"view": _PARTS[part], "block": max(int(block), 0), "sizes": bool(sizes), "params": bool(params), "bits": bits, "theme": theme}
 
     notebook = _in_notebook()
     saved = [Path(save)] if save else []
@@ -82,7 +86,7 @@ def compare(models, *, picture=False, localhost=False, port=None, part="all", bl
         saved[0].write_text(_render(data, start) if kind == ".html" else _export(data, kind), encoding="utf-8")
     if picture or kind in _PICTURES:
         from .picture import _figure, picture_bytes
-        fig = _figure(data, start["view"], start["block"], start["sizes"], theme)
+        fig = _figure(data, start["view"], start["block"], start["sizes"], theme, start["params"], bits)
         if kind in _PICTURES:
             fig.savefig(save, dpi=200)
         elif not notebook:

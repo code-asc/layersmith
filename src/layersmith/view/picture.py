@@ -2,7 +2,7 @@
 import io
 from functools import lru_cache
 
-from .inspect import _merge
+from .inspect import _amount, _merge
 
 COL, GAP, PAD, SIDE = 262, 26, 13, 20
 THEMES = {      # ink, soft ink, lines, panels, highlight, highlight fill, background
@@ -83,7 +83,7 @@ def _text(d):
         (d.get("title") or d.get("label") or d.get("op")) + (d.get("sub") or ""))
 
 
-def _figure(data, part="all", block=0, sizes=False, theme="light"):
+def _figure(data, part="all", block=0, sizes=False, theme="light", params=True, bits=None):
     from matplotlib.figure import Figure
     from matplotlib.patches import Circle, FancyBboxPatch
 
@@ -95,12 +95,22 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
     differs = lambda d, ref, c: len(data) > 1 and d is not ref and not (
         ref and ref["kind"] == d["kind"] and (data[c]["cls"] != data[0]["cls"] or _text(d) == _text(ref)))
 
+    def held(x):
+        return _amount(x, bits)
+
+    def about(m, p):
+        """The small lines under "× 16 blocks"."""
+        g = m["groups"][p]
+        return [(held(g) + (" in this block" if m["n"] > 1 else ""), 11, False, False, INK)] if params else []
+
     def lay(d, room):
         """The text lines of a box: (text, size, bold, mono, colour)."""
         out = [(t, 13, True, False, INK) for t in _wrap(d["title"], 13, room, bold=True)]
         out += [(t, 11.5, False, False, SOFT) for t in _wrap(d["sub"], 11.5, room)]
         if d.get("split") and d["split"]["text"]:
             out += [(d["split"]["text"], 13, True, False, INK), (d["split"]["why"], 11.5, False, False, SOFT)]
+        if params and d.get("n"):
+            out += [(t, 11, False, False, INK) for t in _wrap(held(d), 11, room)]
         if sizes and d.get("out"):
             for t in d["out"].replace(", K ", "\nK ").replace(", V ", "\nV ").split("\n"):
                 out += [(x, 11, False, True, INK) for x in _wrap(t, 11, room, mono=True)]
@@ -120,7 +130,7 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
         if d is None:
             return 0
         if d.get("label"):
-            return 40 + (15 if d.get("sub") else 0)
+            return 40 + (15 if d.get("sub") else 0) + (15 if params and d.get("n") else 0)
         if d.get("op"):
             return 41 + (10 if d["op"] == "×" else 0)
         if d.get("pair"):
@@ -128,11 +138,11 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
         return 15 + tall(lay(d, inner - 12)) + heads_tall(d)
 
     # vertical positions
-    y, tops, spans, frame, last = 78, [], {}, [None, None], None
+    y, tops, spans, frame, last = 78 + 15 * params, [], {}, [None, None], None
     for r in plan:
         if r["zone"] == "block" and frame[0] is None:
             frame[0] = y + 7
-            y += 62
+            y += 62 + 15 * params
         if r["zone"] == "post" and last == "block":
             frame[1] = y + 8
             y += 15
@@ -202,14 +212,15 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
         mid, left = x0 + COL / 2, x0 + PAD
         lane = (left + half / 2, left + inner - half / 2)
         name = _wrap(m["name"], 15, COL, bold=True)[0]
-        words(mid, 18, [(name, 15, True, False, INK), (m["cls"], 11, False, False, SOFT)])
+        words(mid, 18, [(name, 15, True, False, INK), (m["cls"], 11, False, False, SOFT)] + (
+            [(f"{held(m['size'])} in {f'{bits}-bit' if bits else m['loaded']}", 11, False, False, INK)] if params else []))
         rect(x0, frame[0], COL, frame[1] - frame[0], "none", LINE, dash=True, z=1, r=9)
         for a, b in spans.values():
             rect(x0 + 5, a, COL - 10, b - a, PANEL, z=2)
         same = len(m["groups"][picks[c]]["idx"]) - 1
         note = f"Block {blocks[c]}, " + ("not like any other" if not same and m["n"] > 1 else "same as the other " + str(
             same) if same == m["n"] - 1 else f"same as {same} other" + "s" * (same > 1))
-        words(mid, frame[0] + 10, [(f"× {m['n']} blocks", 13, True, False, INK)] + ([(note, 11, False, False, SOFT)] if m["n"] > 1 else []))
+        words(mid, frame[0] + 10, [(f"× {m['n']} blocks", 13, True, False, INK)] + ([(note, 11, False, False, SOFT)] if m["n"] > 1 else []) + about(m, picks[c]))
         if part == "all":
             wire(mid, frame[0] - 7, frame[0] + 9)
             wire(mid, frame[1] - 8, frame[1] + 7)
@@ -225,7 +236,8 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
             if d.get("label"):
                 wire(mid, y, y + 14)
                 words(mid, y + 14, [(d["label"], 13, True, False, HI if hot else INK)] + (
-                    [(d["sub"], 11, False, False, SOFT)] if d.get("sub") else []))
+                    [(d["sub"], 11, False, False, SOFT)] if d.get("sub") else []) + (
+                    [(held(d), 11, False, False, INK)] if params and d.get("n") else []))
             elif d.get("op"):
                 top = y
                 if d["op"] == "×":

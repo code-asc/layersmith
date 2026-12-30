@@ -1051,3 +1051,63 @@ def test_a_window_is_measured_for_each_kind_of_block(how):
         pytest.skip("not made for this model")
     d = inspect_model(model, "x")
     assert reach_of(d) == ["sees the last 50 tokens", "sees all earlier tokens"] and d["check"]["ok"]
+
+
+# ---- parameters and memory
+def box_of(d, title):
+    rows = [x for r in d["groups"][0]["rows"] for x in r.get("rows", [r])]
+    return next(b for r in rows for b in (r["d"].get("pair") or [r["d"]]) if b and b.get("title") == title)
+
+
+def test_parameters_and_memory_in_the_type_it_was_loaded_in():
+    for kind, size in ((torch.float32, 4), (torch.bfloat16, 2)):
+        d = inspect_model(llama().to(kind), "x")
+        box = box_of(d, "q_proj, k_proj, v_proj")
+        assert box["n"] == sum(i["n"] for i in box["info"]) and box["b"] == box["n"] * size
+        assert d["size"]["b"] == d["size"]["n"] * size and d["loaded"] == str(kind)[6:]
+        assert fact(d, "Memory", "Weights, as loaded")[0].endswith("in " + d["loaded"])
+
+
+def test_four_bit_weights_count_the_numbers_not_the_bytes():
+    from layersmith.view.inspect import _tally
+
+    class Params4bit(torch.nn.Parameter):               # how bitsandbytes keeps them: two numbers in a byte
+        pass
+    packed = Params4bit(torch.zeros(50, dtype=torch.uint8), requires_grad=False)
+    assert _tally([packed]) == {"n": 100, "b": 50}
+
+
+def test_shared_weights_are_counted_once():
+    model = build(tf.LlamaConfig(**{**BASE, "tie_word_embeddings": True}))
+    d = inspect_model(model, "x")
+    head = next(r["d"] for r in d["post"] if r["k"] == "head")
+    assert "n" not in head and d["size"]["n"] == sum(p.numel() for p in model.parameters())
+
+
+def test_weights_without_a_layer_are_named():
+    d = odd(lambda layer: layer.register_parameter("spare", torch.nn.Parameter(torch.ones(4))))
+    assert d["groups"][0]["rest"] == {"n": 4, "b": 16, "names": "spare"}
+
+
+def test_amounts_read_well():
+    from layersmith.view.inspect import _amount
+    assert _amount({"n": 2048, "b": 4096}) == "2,048 parameters, 4.1\u00a0KB"
+    assert _amount({"n": 4194304, "b": 8388608}, 4) == "4.19M parameters, 2.1\u00a0MB"
+
+
+def test_the_position_table_comes_before_it_is_added():
+    d = inspect_model(build(tf.GPT2Config(n_embd=64, n_layer=2, n_head=4, vocab_size=300)), "x")
+    assert [r["k"] for r in d["pre"]] == ["embed", "pos", "addpos"]
+
+
+def test_no_box_repeats_the_blocks():
+    d = inspect_model(llama(), "x")
+    paths = [i["path"] for r in d["pre"] + d["post"] for i in r["d"].get("info", ())]
+    assert not any((d["path"] + ".").startswith(p + ".") for p in paths)
+
+
+def test_bits_must_be_a_known_size(tmp_path):
+    with pytest.raises(ValueError, match="bits"):
+        compare(llama(), save=tmp_path / "x.html", bits=5)
+    compare(llama(), save=tmp_path / "x.png", bits=4)
+    compare(llama(), save=tmp_path / "y.png", params=False)

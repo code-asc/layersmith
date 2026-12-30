@@ -25,6 +25,13 @@ def _big(x):
     return str(x)
 
 
+def _amount(x, bits=None):
+    """1.05M parameters, 2.1 MB. The size is for weights of this many bits, or as they were loaded."""
+    n = x["n"]
+    size = _bytes(n * bits / 8 if bits else x["b"]).replace(" ", "\u00a0")
+    return f"{_n(n) if n < 10_000 else _big(n)} parameter{'s' * (n != 1)}, {size}"
+
+
 def _bytes(x):
     for size, unit in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB")):
         if x >= size:
@@ -52,8 +59,29 @@ def _io(m):
     return None
 
 
+def _numel(p):
+    """How many numbers a weight holds. bitsandbytes packs two 4-bit numbers into one byte."""
+    return p.numel() * (2 * p.element_size() if type(p).__name__ == "Params4bit" else 1)
+
+
 def _count(m):
-    return sum(p.numel() for p in m.parameters())
+    return sum(_numel(p) for p in m.parameters())
+
+
+def _tally(params):
+    """How many parameters these are, and the bytes they take in the type they were loaded in."""
+    params = list(params)
+    return {"n": sum(map(_numel, params)), "b": sum(p.numel() * p.element_size() for p in params)}
+
+
+def _loaded_as(model):
+    """The types of the weights, the most common one first, such as bfloat16."""
+    kinds = {}
+    for p in model.parameters():
+        kind = "4-bit" if type(p).__name__ == "Params4bit" else str(p.dtype).removeprefix("torch.")
+        kinds[kind] = kinds.get(kind, 0) + _numel(p)
+    top = sorted(kinds, key=kinds.get, reverse=True)
+    return " and ".join(k for k in top[:2] if kinds[k] * 100 >= sum(kinds.values()))
 
 
 def _is_norm(m):
@@ -130,7 +158,7 @@ def _box(kind, title, sub="", mods=()):
         w = getattr(m, "weight", None)
         shape = f"{_n(io[0])} → {_n(io[1])}" if io else (
             " × ".join(_n(s) for s in w.shape) if torch.is_tensor(w) else "")
-        info.append({"path": path, "cls": type(m).__name__, "shape": shape, "params": _n(_count(m))})
+        info.append({"path": path, "cls": type(m).__name__, "shape": shape, "n": _count(m)})
     return {"kind": kind, "title": title, "sub": sub, "info": info}
 
 
@@ -380,7 +408,7 @@ _arrow = lambda m: "{} → {}".format(*_io(m))
 
 def _ran(path, events):
     names = list(dict.fromkeys(e["name"].strip("_") for e in events))
-    return [{"path": path, "cls": "ran as: " + ", ".join(names), "shape": "", "params": ""}]
+    return [{"path": path, "cls": "ran as: " + ", ".join(names), "shape": ""}]
 
 
 def _generic(path, calls, label):
@@ -1002,7 +1030,14 @@ def _way_outside(w, outside, got, blocks_name):
         if held:
             out.append(("__steps__", _steps(held, w.tags, w.shapes), w.shapes[held[-1]["outs"][0]]))
             held.clear()
+    made = {n: e["path"] for e in w.events if e["m"] is not None for n in e["outs"]}
     for e in chain:
+        # what a step reads was made before it, such as the position table that is added to the tokens
+        ready = max((k for k, x in enumerate(todo) for n in e["ins"] if x[0] == made.get(n) and x[0] != "__blocks__" and "x" not in w.tags[n]), default=None)
+        if ready is not None and "__blocks__" not in [x[0] for x in todo[:ready]]:
+            flush()
+            out += todo[:ready + 1]
+            del todo[:ready + 1]
         if e["m"] is None:
             if re.fullmatch(_MUL, _bare(e["name"])):
                 x = next((w.keep[n] for n in e["ins"] if "x" in w.tags[n]), None)
@@ -1375,6 +1410,57 @@ def _scan(params, tick=lambda share: None):
     return seen, zeros, broken
 
 
+def _share_out(block, path, rows, roles):
+    """Write on every box how many parameters it holds, each one counted once. Gives the names that no box holds."""
+    free = {id(p): (n, p) for n, p in block.named_parameters()}
+
+    def take(box):
+        mine = []
+        for i in box.get("info") or ():
+            way = i["path"][len(path) + 1:]
+            try:
+                m = block.get_submodule(way) if way and i["path"].startswith(path + ".") else None
+            except AttributeError:
+                m = None
+            if m is None or i["cls"].startswith("ran as"):
+                continue
+            i.update(_tally(m.parameters()))
+            mine += [free.pop(id(p))[1] for p in m.parameters() if id(p) in free]
+        if mine:
+            box.update(_tally(mine))
+        return mine
+
+    def rest(inside=""):
+        """What is left over: weights that are used on their own, without a layer around them."""
+        names = [k for k, (n, _) in free.items() if n.startswith(inside)]
+        left = [free.pop(k) for k in names]
+        if not left:
+            return None
+        own = lambda n: _last(n.rpartition(".")[0] if n.rpartition(".")[2] in ("weight", "bias") and "." in n else n)
+        names = list(dict.fromkeys(own(n) for n, _ in left))
+        return _tally(p for _, p in left) | {"names": ", ".join(names[:3]) + (", …" if len(names) > 3 else ""), "all": [p for _, p in left]}
+
+    for r in rows:
+        if "rows" not in r:
+            take(r["d"])
+            continue
+        mine = []
+        for x in r["rows"]:
+            for box in x["d"].get("pair") or [x["d"]]:
+                mine += take(box) if box else []
+        label = r["rows"][0]["d"]
+        homes = {i["path"][len(path) + 1:].split(".")[0] for x in r["rows"] for d in x["d"].get("pair") or [x["d"]] if d for i in d.get("info") or ()}
+        for name in [k for k, v in roles.items() if v == r["k"] and k.split(".")[0] in homes]:
+            left = rest(name + ".")
+            if left:
+                mine += left.pop("all")
+                label["rest"] = left
+        if mine:
+            label.update(_tally(mine))
+    left = rest()
+    return left and {k: v for k, v in left.items() if k != "all"}
+
+
 def _weigh(blocks, ends, roles, cfg, tick):
     """Numbers for every block: its weights, how many are zero, their usual size, and how far it moves a token."""
     n, top, _ = _experts(cfg)
@@ -1607,12 +1693,18 @@ def inspect_model(model, name=None, progress=False, _tell=None):
 
     pre, post, vocab, tied, seen_outside = [], [], None, False, set()
     emb, head = model.get_input_embeddings(), model.get_output_embeddings()
-    now, table, ends_params = pre, False, 0
+    now, table, ends_params, held = pre, False, 0, {}
     for path, m, shape in outside:
         if path == "__blocks__":
             now = post
             continue
+        if m is not None and path != "__steps__" and (blocks_name + ".").startswith(path + "."):
+            held.update({id(p): f"{path}.{n}" for n, p in m.named_parameters(recurse=False)})     # the module around the blocks
+            continue
         w, out, k = getattr(m, "weight", None), {"out": _shape(shape)}, None
+        if path == "__steps__" and m == "+" and now and now[-1]["k"] == "pos":
+            now.append({"k": "addpos", "d": {"op": "+", "kind": "+", "sub": "add position to token"} | out})
+            continue
         if path == "__steps__":
             now.append({"k": "part:Arithmetic", "d": _box("part:Arithmetic", "Arithmetic", m) | out})
             continue
@@ -1642,14 +1734,17 @@ def inspect_model(model, name=None, progress=False, _tell=None):
         elif _count(m) and not re.search(r"rotary", type(m).__name__.lower()):
             k, d = "part:" + _last(path), _box("part:" + _last(path), _last(path), type(m).__name__, [(path, m)])
         if k:
-            now.append({"k": k, "d": d | out})
+            fresh = _tally(p for p in m.parameters() if id(p) not in seen_outside)
+            for i in d["info"]:
+                i.update(_tally(m.parameters()))
+            now.append({"k": k, "d": d | out | (fresh if fresh["n"] else {})})
             seen_outside.update(id(p) for p in m.parameters())
     vocab = vocab or getattr(cfg, "vocab_size", None)
     has_head = head is not None or any(x["k"] == "proj" and x["d"]["out"].endswith(f"× {_n(vocab or 0)}") for x in post)
     if has_head:
         post.append({"k": "logits", "d": _box("logits", "Logits", f"{_n(vocab)} per token" if vocab else "") | {"out": f"4 × {_n(vocab)}" if vocab else ""}})
 
-    ran = {id(p) for p in blocks.parameters()} | seen_outside
+    ran = {id(p) for p in blocks.parameters()} | seen_outside | set(held)
     lost = sorted({_top(model, n) for n, p in model.named_parameters() if id(p) not in ran})
     groups, info, drawn = {}, [], []
     for i, b in enumerate(blocks):
@@ -1671,6 +1766,10 @@ def inspect_model(model, name=None, progress=False, _tell=None):
                 got["mlp"] = keys["label"]["label"].replace("MLP with ", "")
         info.append(got)
         drawn.append(rows)
+    homes = {}              # a few models, such as Zamba, use the same weights in several blocks
+    for b in blocks:
+        for p in b.parameters():
+            homes[id(p)] = homes.get(id(p), 0) + 1
     slides, sees, window = _reach(cfg, blocks, info)
     sees, sure = _measure_reach(model, cfg, blocks, info, sees)
     for i, (b, rows, near) in enumerate(zip(blocks, drawn, sees)):
@@ -1681,8 +1780,11 @@ def inspect_model(model, name=None, progress=False, _tell=None):
                 label["sub"] = f"sees the last {_n(near)} tokens" if near else "sees all earlier tokens"
                 label["kind"] += ", window" if near else ""
         key = json.dumps(rows, sort_keys=True).replace(f'"{path}.', '"#.').replace(f'"{path}"', '"#"').replace(f'"{path}: ', '"#: ') + str(_signature(b))
-        groups.setdefault(key, {"idx": [], "rows": rows})["idx"].append(i)
-    groups = [{"idx": g["idx"], "span": _span(g["idx"]), "rows": g["rows"]} for g in groups.values()]
+        if key not in groups:
+            also = _tally(p for p in b.parameters() if homes[id(p)] > 1)
+            groups[key] = {"idx": [], "rows": rows, **_tally(b.parameters()), "rest": _share_out(b, path, rows, roles[i]), "also": also if also["n"] else None}
+        groups[key]["idx"].append(i)
+    groups = [{"idx": g["idx"], "span": _span(g["idx"]), **{k: v for k, v in g.items() if k != "idx"}} for g in groups.values()]
 
     def each(label, f, unit=""):
         """One value, or the range when blocks differ (for example after pruning)."""
@@ -1697,7 +1799,8 @@ def inspect_model(model, name=None, progress=False, _tell=None):
 
     again = sum(1 for x in info if x.get("reuse") is not None)
     hidden = _cfg(cfg, "hidden_size", "n_embd", "d_model")
-    total = model.num_parameters() if hasattr(model, "num_parameters") else _count(model)
+    whole = _tally(model.parameters())
+    total = whole["n"]
     part = lambda role: sum(_count(b.get_submodule(n)) for b, r in zip(blocks, roles) for n, x in r.items() if x == role)
     attn_p, mlp_p = part("attn"), part("mlp")
     pos = [x.get("pos") for x in info]
@@ -1723,6 +1826,9 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
     check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, sure, lost)
+    if held:
+        check["said"].append(f"{', '.join(list(held.values())[:3])}: held by the model itself, outside any layer, so there is no box for it.")
+    loaded = _loaded_as(model)
     active = [b.pop("active") for b in stats]
     used = head_work = None
     if all(a is not None for a in active):
@@ -1731,6 +1837,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     # every new token is scored against each earlier one (Q·K), then mixes that many V vectors
     score = sum(2 * x["heads"] * x["head_dim"] * (min(1000, window) if s else 1000) for x, s in zip(info, slides) if x.get("heads"))
     longest = _cfg(cfg, "max_position_embeddings", "n_positions")
+    sizes = sorted(map(_count, blocks))
     num = lambda label, v, text=None: [label, text or (_n(v) if v else "–"), v or None]
     facts = {
         "How it is built": [
@@ -1748,6 +1855,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             ["lm_head", "same weights as embedding" if tied else "its own weights" if has_head else "none", None]],
         "Sizes": [
             num("Parameters", total, _big(total)),
+            ["Parameters in a block", " to ".join(dict.fromkeys((_big(sizes[0]), _big(sizes[-1])))), sum(sizes) / len(sizes)],
             num("Blocks", len(blocks), str(len(blocks)) + (f", {len(groups)} different kinds" if len(groups) > 1 else "")),
             num("Token vector size", hidden),
             each("Q heads", lambda x: x.get("heads")),
@@ -1759,6 +1867,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             num("Vocabulary", vocab),
             num("Max tokens", longest)],
         "Memory": [
+            num("Weights, as loaded", whole["b"], f"{_bytes(whole['b'])} in {loaded}"),
             num("Weights, 16-bit", total * 2, _bytes(total * 2)),
             num("Weights, 4-bit", total / 2, "about " + _bytes(total / 2)),
             num("KV cache for 1,000 tokens, 16-bit", cache, cache_text)],
@@ -1774,4 +1883,4 @@ def inspect_model(model, name=None, progress=False, _tell=None):
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
     return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check, "runs": max(map(abs, times)),
-            "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}
+            "size": whole, "loaded": loaded, "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}

@@ -183,6 +183,7 @@ const WHAT={
 "attn.repeat":"Repeats the shared K and V heads so that every Q head has one to work with.",
 "attn.core":"Scores each token against the earlier ones, turns the scores into shares, and mixes the V vectors by those shares.",
 "attn.reuse":"Takes K and V that an earlier block already made, instead of making them again.",
+"attn.extra":"Changes the scores before the softmax, on top of what Q and K give.",
 "attn.join":"Puts the heads back into one long vector.","attn.out":"Mixes what the heads found and returns to the token size.",
 "mlp.in":"Makes the vector wider. With a gate there are two layers side by side: one makes the values, the other decides how much of each passes.",
 "mlp.act":"Bends the values. Without this step the layers would act like one plain matrix.",
@@ -254,7 +255,7 @@ function drawing(){
  if(view!=="all")R=R.filter(r=>r.sec===view);
  rows=[];const lanes=[],range={};let top=0,prev="";
  const open=()=>{top=row;V.forEach((i,c)=>{const e=$("div","cell"),g=M[i].groups;if(view==="all")e.append(wire());
-   const k=blk[i],mine=g[pick[i]].idx,w=$("div","count",`× ${M[i].n} blocks`),go=n=>{blk[i]=n;pick[i]=g.findIndex(x=>x.idx.includes(n));draw();main.querySelectorAll(".sq")[c].children[n].focus()};
+   const k=blk[i],mine=g[pick[i]].idx,w=$("div","count",`× ${M[i].n} blocks`+(M[i].runs>1?`, run ${M[i].runs} times`:"")),go=n=>{blk[i]=n;pick[i]=g.findIndex(x=>x.idx.includes(n));draw();main.querySelectorAll(".sq")[c].children[n].focus()};
    const others=mine.length-1,note=M[i].n===1?"":!others?"no other block is built like this":others===M[i].n-1?`same as the other ${others}`:`same as ${others} of the other ${M[i].n-1}`;
    const m=$("div","map"),sq=$("div","sq"),arrow=(t,l,n)=>{const b=$("button","step",t);b.setAttribute("aria-label",l+" of "+M[i].name);b.disabled=n<0||n>=M[i].n;b.onclick=()=>go(n);return b};
    m.append(arrow("‹","Previous block",k-1));

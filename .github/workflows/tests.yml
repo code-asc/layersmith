@@ -1,0 +1,47 @@
+name: Tests
+
+# Runs for every pull request, and once more when it reaches main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "Newest transformers", python: "3.13", transformers: "transformers"}
+          - {name: "Oldest transformers", python: "3.10", transformers: "transformers==4.57.0"}
+    env:
+      HF_HUB_OFFLINE: "1"         # the tests make their own small models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Build the package
+        run: |
+          pip install build
+          python -m build --wheel
+      - name: Install it the way a user does
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install dist/*.whl "${{ matrix.transformers }}" pytest
+      - name: Test the installed package
+        run: |
+          mv src src_not_used
+          python -m pytest -q

@@ -1379,8 +1379,8 @@ def test_norms_are_those_of_torch():
         assert got["l1_parts"]["attn"] == pytest.approx(torch.norm(attn, 1).item())
         assert got["l2_parts"]["attn"] == pytest.approx(torch.norm(attn, 2).item())
         assert sum(got["l1_parts"].values()) == pytest.approx(got["l1"])
-        assert got["l2_sum"] == pytest.approx(sum(torch.norm(p).item() for p in block.parameters()), rel=1e-5)
-        assert sum(got["l2_sum_parts"].values()) == pytest.approx(got["l2_sum"])
+        assert got["magnitude"] == pytest.approx(sum(torch.norm(p).item() for p in block.parameters()), rel=1e-5)
+        assert sum(got["magnitude_parts"].values()) == pytest.approx(got["magnitude"])
     assert d["blocks"][1]["l1_parts"]["mlp"] > 1.4 * d["blocks"][0]["l1_parts"]["mlp"]
 
 
@@ -1397,3 +1397,14 @@ def test_no_norm_for_packed_weights():
     block = torch.nn.Module()
     block.weight = torch.nn.Parameter(torch.ones(4, dtype=torch.uint8), requires_grad=False)
     assert _norms(block, {})["l1"] is None
+
+
+def test_magnitude_is_the_norm_of_every_tensor_added_up():
+    def calculate_layer_magnitude(layer):
+        total_magnitude = 0
+        for param in layer.parameters():
+            total_magnitude += torch.norm(param).item()
+        return total_magnitude
+    model = llama()
+    got = [b["magnitude"] for b in inspect_model(model, "x")["blocks"]]
+    assert got == pytest.approx([calculate_layer_magnitude(b) for b in model.model.layers], rel=1e-5)

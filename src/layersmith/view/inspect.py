@@ -1813,7 +1813,7 @@ def _share_out(block, path, rows, roles):
 
 def _norms(block, roles):
     """The L1 and L2 norm of all weights of a block, the L2 norms of its weight tensors added up, and the same for its parts. None if some weights are packed in 4 or 8 bits."""
-    none = dict.fromkeys(("l1", "l2", "l2_sum", "l1_parts", "l2_parts", "l2_sum_parts"))
+    none = dict.fromkeys(("l1", "l2", "magnitude", "l1_parts", "l2_parts", "magnitude_parts"))
     names = list(block.named_parameters())
     if not names or not all(p.is_floating_point() for _, p in names):
         return none
@@ -1827,7 +1827,7 @@ def _norms(block, roles):
         added[part] += length
     if not all(math.isfinite(x) for x in (*one.values(), *two.values())):
         return none
-    return {"l1": sum(one.values()), "l2": math.sqrt(sum(two.values())), "l2_sum": sum(added.values()), "l2_sum_parts": added, "l1_parts": one, "l2_parts": {k: math.sqrt(x) for k, x in two.items()}}
+    return {"l1": sum(one.values()), "l2": math.sqrt(sum(two.values())), "magnitude": sum(added.values()), "magnitude_parts": added, "l1_parts": one, "l2_parts": {k: math.sqrt(x) for k, x in two.items()}}
 
 
 def _weigh(blocks, ends, roles, cfg, tick):

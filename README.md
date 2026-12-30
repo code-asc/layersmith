@@ -187,7 +187,7 @@ layersmith --help
 ![The interactive page with one step selected](docs/page.png)
 
 - Look at the whole model, only attention, or only the MLP.
-- Under **Options**: highlight what is built differently from any model you pick, hide what is the same, or show the L1 and L2 norm of each block.
+- Under **Options**: highlight what is built differently from any model you pick, hide what is the same, or show the magnitude, L1 and L2 norm of each block.
 - Click a box to see what the step does, its name in the code and its sizes, for every model.
 - See how many parameters every layer, every part, every block and the whole model has, and how much memory they take. The size is for the
   type the model was loaded in. Pick 32, 16, 8 or 4-bit under **Options**, **Size in memory** to see what it would be. Click a box for the exact numbers
@@ -281,16 +281,16 @@ Here the MLPs of blocks 8 to 15 were made smaller, and in blocks 18 to 23 half o
 |---|---|
 | Weights in each block | Where the size is, and which blocks were cut |
 | How far each block moves a token | The size of the change a block makes, next to the token coming in |
+| Magnitude of each block | The L2 norm of every weight tensor in the block, added up: `sum(torch.norm(p) for p in block.parameters())` |
 | L1 norm of each block | All its weights added up without their sign, and how much comes from attention and the MLP |
 | L2 norm of each block | The root of the sum of its squared weights, and which part causes it. Large weights count for more |
-| L2 norms added up | The L2 norm of every weight tensor in the block, added up: `sum(torch.norm(p) for p in block.parameters())` |
 | Usual size of a weight | Blocks whose weights are much larger or smaller than the rest |
 | Weights that are exactly zero | Pruning that zeroes weights but keeps the sizes |
 
 The norms cover every weight of the block, as `torch.norm` gives them. The three ways can pick different blocks: a few large numbers in a
-norm layer lift both L2 charts, and the grey part of a bar shows when that happens. A block with fewer weights has a lower norm, so compare blocks of the
-same size. To see them in the drawing too, turn on **L1** or **L2** under **Options**. In Python they are `info["blocks"][0]["l1"]`, `["l2"]` and
-`["l2_sum"]`, and `["l1_parts"]`, `["l2_parts"]` and `["l2_sum_parts"]` hold attention, MLP and the rest.
+norm layer lift the magnitude and the L2 norm, and the grey part of a bar shows when that happens. A block with fewer weights has a lower norm, so compare blocks of the
+same size. To see them in the drawing too, turn on **Magnitude**, **L1** or **L2** under **Options**. In Python they are `info["blocks"][0]["magnitude"]`, `["l1"]` and
+`["l2"]`, and `["magnitude_parts"]`, `["l1_parts"]` and `["l2_parts"]` hold attention, MLP and the rest.
 
 "How far each block moves a token" comes from 4 fixed test tokens, not from real text. Use it to find
 blocks to look at, not to decide which ones to remove.

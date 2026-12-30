@@ -207,7 +207,7 @@ class _Watch(TorchFunctionMode):
             low = key.lower()
             tag = ("alibi" if "alibi" in low or low == "position_bias" else "pos" if re.search(r"position|rotary|freqs|cos|sin", low)
                    else "mask" if "mask" in low else "residual" if "residual" in low
-                   else "x" if i == 0 or low in ("hidden_states", "x") else "other")
+                   else "x" if i == 0 or re.search(r"hidden|query|^(x|[qkv]|key|value|key_states|value_states)$", low) and "past" not in low else "other")
             for t in _flat(value):
                 self.node(t, {tag})
 
@@ -254,6 +254,18 @@ class _Watch(TorchFunctionMode):
         self.events.append(ev)
         ev["outs"] = [self.node(t, tags, i) for t in outs]
 
+    def weights(self, chain):
+        """The ids of the weights that these steps read, also through steps that only touch weights."""
+        todo, seen = [n for e in chain for n in e["ins"] if "param" in self.tags[n]], set()
+        while todo:
+            n = todo.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            if self.maker[n] is not None:
+                todo += [k for k in self.events[self.maker[n]]["ins"] if "param" in self.tags[k]]
+        return {id(self.keep[n]) for n in seen}
+
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
         if not self.on or self.depth:
@@ -263,7 +275,7 @@ class _Watch(TorchFunctionMode):
         name = getattr(func, "__name__", str(func))
         more = {}
         if (name.endswith("_") and not name.endswith("__")) or name == "__setitem__" or re.fullmatch(r"__i[a-z]+__", name):
-            more["target"] = args[0]
+            more["target"] = args[0] if args else next(iter(_flat(kwargs)), None)
         if name == "scaled_dot_product_attention":
             get = lambda i, key: args[i] if len(args) > i else kwargs.get(key)
             more = {"qkv": [self.node(get(i, k)) for i, k in enumerate(("query", "key", "value"))],
@@ -436,7 +448,38 @@ def _attention_adds_up(w, core, parts, root, out):
     return close(share.reshape(*value.shape[:-2], *share.shape[-2:]) @ value, real)
 
 
-def _read_attention(w, path, attn, result):
+def _rest_adds_up(w, soft, v, out):
+    share, value, real = (w.keep[n].detach().double().nan_to_num() for n in (soft["outs"][0], v, out))
+    share = share[..., :value.shape[-2]].reshape(*value.shape[:-2], -1, value.shape[-2])        # a sink has a column of its own
+    mine = share @ value
+    return mine.shape == real.shape and bool(((mine - real).abs() <= 2e-2 * real.abs().max() + 1e-6).all())
+
+
+def _extra_scores(w, path, attn, core, eager, qkv, proof):
+    """What is done to the scores besides Q·K, the divisor and the mask, as a box. None if there is nothing."""
+    own = {e["i"] for n in qkv for e in w.before(n)}
+    if core:
+        n = next((w.ids[id(core["mask"])] for _ in "x" if core["mask"] is not None and id(core["mask"]) in w.ids), None)
+        if n is None or not w.tags[n] & {"x", "param"}:
+            return None
+        steps = [e for e in w.before(n) if e["i"] not in own]
+    elif proof is False:
+        score, soft = eager
+        steps = [e for e in w.before(soft["outs"][0]) if e["i"] not in own and e is not score and e is not soft and e not in w.before(score["outs"][0])]
+    else:
+        return None
+    names = {id(p): n for n, p in attn.named_parameters(recurse=False)}
+    learned = sorted({names[id(w.keep[i])] for e in steps + w.events for i in e["ins"] if id(w.keep[i]) in names and (e in steps or e["i"] not in own)})
+    text = _steps(steps, w.tags, w.shapes)
+    if not text:
+        return None
+    box = _box("extra", "Extra step in the scores", text + (f"\nlearned: {', '.join(learned[:3])}" if learned and not core else ""),
+               [(e["path"], e["m"]) for e in steps if e["m"] is not None])
+    box["info"] = box["info"] or _ran(path, steps)
+    return box
+
+
+def _read_attention(w, path, attn, result, nth=0):
     """Turn the notes of one attention run into rows."""
     ev = w.events
     core = next((e for e in ev if "qkv" in e), None)
@@ -446,13 +489,17 @@ def _read_attention(w, path, attn, result):
         masked, scale, alibi = core["masked"], core["scale"], False
         root = round(scale ** -2) if scale else w.shapes[q][-1]
     else:
-        soft = next((e for e in ev if e["name"].lower() == "softmax" and "x" in w.tags[e["outs"][0]]), None)
+        softs = [e for e in ev if e["name"].lower() == "softmax" and "x" in w.tags[e["outs"][0]]]
+        if nth >= len(softs):
+            return None
+        soft = softs[nth]
         two = lambda e: e["name"] in ("matmul", "__matmul__", "bmm", "baddbmm", "einsum") and sum(
             "x" in w.tags[i] for i in e["ins"]) >= 2
         score = [e for e in w.before(soft["outs"][0]) if two(e)] if soft else []
         weigh = [e for e in ev if soft and e["i"] in w.after(soft["outs"][0]) and two(e)]
-        if not score or not weigh:
-            return None
+        # attention gives every token (row) a score for every token; a router's softmax does not
+        if not score or not weigh or w.shapes[score[-1]["outs"][0]][-2] != w.shapes[0][-2]:
+            return _read_attention(w, path, attn, result, nth + 1)
         score, weigh = score[-1], weigh[0]
         q, k = [i for i in score["ins"] if "x" in w.tags[i]][-2:]
         from_soft = {n for e in ev if e["i"] in w.after(soft["outs"][0]) for n in e["outs"]} | set(soft["outs"])
@@ -471,6 +518,12 @@ def _read_attention(w, path, attn, result):
         proof = None if alibi else _attention_adds_up(w, core, None if core else (q, score, soft, weigh, v), root, out_node)
     except Exception:           # an unusual form of the product: it cannot be worked out again
         proof = None
+    extra = _extra_scores(w, path, attn, core, None if core else (score, soft), (q, k, v), proof)
+    if not core and (proof is None or extra and proof is False):    # with the scores as they are, does the rest work out?
+        try:
+            proof = "rest" if _rest_adds_up(w, soft, v, out_node) else False
+        except Exception:
+            proof = None
     b, t = w.shapes[0][0], w.shapes[0][-2]
     d = w.shapes[q][-1]
     size = lambda n: math.prod(w.shapes[n])
@@ -574,7 +627,9 @@ def _read_attention(w, path, attn, result):
         box = _box("reuse", f"K, V reused from block {reuse}", "this block makes none of its own")
         box["note"] = f"Block {reuse} already prepared them, so this block needs less memory and less work."
         rows.insert(next((i for i, r in enumerate(rows) if r["k"] == "repeat"), len(rows)), {"k": "reuse", "d": box})
-    score_text = f"QKᵀ ÷ √{root}" + (" + ALiBi" if alibi else "") + (", masked" if masked else "")
+    if extra:
+        rows.append({"k": "extra", "d": extra})
+    score_text = f"QKᵀ ÷ √{root}" + (" + extra" if extra else "") + (" + ALiBi" if alibi else "") + (", masked" if masked else "")
     core_box = _box("softmax" + ("+alibi" if alibi else ""), "Attention in each head", f"softmax({score_text}) × V")
     core_box["info"] = _ran(path, inner)
     core_box["out"] = _shape(w.shapes[out_node])
@@ -606,7 +661,7 @@ def _read_attention(w, path, attn, result):
     kind = "MLA" if latent else "MHA" if kv == heads else "MQA" if kv == 1 else "GQA"
     title = {"MHA": "Attention, one K, V per head"}.get(kind, f"Attention, {kind}")
     rows.insert(0, {"k": "label", "d": {"label": title, "kind": title + (", reuse" if reuse is not None else "")}})
-    return {"rows": rows, "plus": plus, "reuse": reuse, "proof": proof, "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
+    return {"rows": rows, "plus": plus, "reuse": reuse, "proof": proof, "extra": bool(extra), "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
             "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None}
 
 
@@ -626,6 +681,11 @@ def _read_moe(path, calls, cfg):
             rows.append({"k": "experts", "d": _box("experts", f"{n} experts, inner size {size}", "each a small MLP, results added up", [(f"{path}.{part}", m)])})
         elif re.search(r"gate|router", part):
             rows.append({"k": "router", "d": _box("router", "Router", f"{part}, picks {top} of {n} experts per token", [(p, m)])})
+    if not any(r["k"] == "experts" for r in rows):          # experts that are kept in one stack of weights, as in JetMoe
+        stacks = [(p, m) for p, m in calls if "expert" in type(m).__name__.lower()]
+        gates = [(p, m) for p, m in calls if _io(m)][:1]
+        rows += [] if any(r["k"] == "router" for r in rows) else [{"k": "router", "d": _box("router", "Router", f"{_last(p)}, picks {top} of {n} experts per token", [(p, m)])} for p, m in gates]
+        rows.append({"k": "experts", "d": _box("experts", f"{n} experts, inner size {size}", "each a small MLP, results added up", stacks)})
     rows.insert(0, {"k": "label", "d": {"label": "Mixture of experts", "kind": "moe"}})
     return {"rows": rows, "plus": False, "width": size}
 
@@ -771,7 +831,7 @@ def _steps(events, tags, shapes):
 def _trace(model, blocks_name, blocks, cfg, tick):
     """Run 4 tokens. Every block is followed from its input to its output, and every part of it is looked into."""
     outside, flows, ends, times, handles = [], [None] * len(blocks), {}, [0] * len(blocks), []
-    where, holders = {}, set()
+    where, holders, trails, differs = {}, set(), {}, set()
 
     def whose(child):
         """(path in the block, method) of the code that runs right now; child is the layer it is calling."""
@@ -789,7 +849,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
             f = f.f_back
         return (where.get(id(found[0]), ""), found[1]) if found else ("", "")
 
-    watch, outer = _Watch(), _Watch(whose)
+    watch, outer, whole = _Watch(), _Watch(whose), _Watch(lambda child: ("", ""))
     pre = lambda m, f: handles.append(m.register_forward_pre_hook(f, with_kwargs=True))
     hook = lambda m, f: handles.append(m.register_forward_hook(f, with_kwargs=True))
     first = lambda a, k: a[0] if a else k.get("hidden_states")
@@ -804,7 +864,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
     def look_into(path, m, args, kwargs, out):
         """Read a part in every way that fits. Which one counts is decided when the whole block is known."""
         watch.on = False
-        got = {"m": m, "attn": None, "mlp": None, "moe": any("expert" in p[len(path):] for p, _ in watch.calls)}
+        got = {"m": m, "attn": None, "mlp": None, "moe": any("expert" in p[len(path):] + type(x).__name__.lower() for p, x in watch.calls)}
         try:
             result = watch.node(_tensor(out))
         except Exception:
@@ -853,6 +913,10 @@ def _trace(model, blocks_name, blocks, cfg, tick):
 
     def finish(i, b, a, k, o):
         times[i] += 1
+        trail = [e["name"] for e in outer.events] if outer.on else None
+        if times[i] > 1 and trail != trails.get(i):
+            differs.add(i)
+        trails[i] = trail
         ends[i] = (_copy(first(a, k)), _copy(o), _tensor(first(a, k)))
         if outer.on:
             outer.on = False
@@ -866,7 +930,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
                     e["idle"] = x is not None and x.shape == y.shape and bool(torch.equal(x, y))
             flows[i] = {"events": outer.events, "chain": chain, "tags": outer.tags, "shapes": outer.shapes, "maker": outer.maker,
                         "parts": outer.parts, "holders": holders, "end": end, "start": outer.ids.get(id(_tensor(first(a, k)))),
-                        "used": {id(outer.keep[n]) for e in chain for n in e["ins"] if "param" in outer.tags[n]}}
+                        "used": outer.weights(chain)}
             outer.ids = outer.keep = outer.shared = None
         tick(1)
 
@@ -888,15 +952,24 @@ def _trace(model, blocks_name, blocks, cfg, tick):
             pre(m, lambda m, a, k, i=i, name=name, simple=simple: enter(i, name, m, a, k, simple))
             hook(m, lambda m, a, k, o, i=i, name=name, simple=simple: leave(i, name, m, a, k, o, simple))
         hook(b, lambda m, a, k, o, i=i: finish(i, m, a, k, o))
+        pre(b, lambda m, a, k, i=i: whole.enter(f"{blocks_name}.{i}", m, a, k))
+        hook(b, lambda m, a, k, o, i=i: whole.leave(f"{blocks_name}.{i}", m, o))
+    for name, m in model.named_modules():
+        if name and not (name + ".").startswith(blocks_name + ".") and not (blocks_name + ".").startswith(name + "."):
+            pre(m, lambda m, a, k, name=name: whole.enter(name, m, a, k))
+            hook(m, lambda m, a, k, o, name=name: whole.leave(name, m, o))
 
     was_training = [m for m in model.modules() if m.training]
     try:
         model.eval()
         table = model.get_input_embeddings().weight
         ids = torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0]
-        with torch.no_grad(), outer, watch:
+        with torch.no_grad(), whole, outer, watch:
+            whole.start(model, (ids,), {}, "")
             # transformers 4 hands K and V to later blocks through the cache only
-            model(input_ids=ids, use_cache=any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
+            got = model(input_ids=ids, use_cache=any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
+            whole.on = False
+        outside = _way_outside(whole, outside, got, blocks_name)
         error = None
     except Exception as e:
         error = e
@@ -914,7 +987,41 @@ def _trace(model, blocks_name, blocks, cfg, tick):
                 del p["again"]
     for m in was_training:
         m.training = True
-    return outside, flows, ends, times, error
+    return outside, flows, ends, [-n if i in differs else n for i, n in enumerate(times)], error
+
+
+def _way_outside(w, outside, got, blocks_name):
+    """The layers before and after the blocks, with the arithmetic between them put where it happens."""
+    logits = getattr(got, "logits", None)
+    end = w.ids.get(id(logits)) if logits is not None else None
+    if end is None:
+        return outside
+    chain, out, todo, held = w.before(end), [], list(outside), []
+
+    def flush():
+        if held:
+            out.append(("__steps__", _steps(held, w.tags, w.shapes), w.shapes[held[-1]["outs"][0]]))
+            held.clear()
+    for e in chain:
+        if e["m"] is None:
+            if re.fullmatch(_MUL, _bare(e["name"])):
+                x = next((w.keep[n] for n in e["ins"] if "x" in w.tags[n]), None)
+                y = w.keep[e["outs"][0]]
+                if x is not None and x.shape == y.shape and torch.equal(x, y):
+                    continue
+            if w.keep[e["outs"][0]].is_floating_point() and _steps([e], w.tags, w.shapes):
+                held.append(e)
+            continue
+        flush()
+        inside = e["path"].startswith(blocks_name + ".")
+        spot = next((n for n, x in enumerate(todo) if x[0] == ("__blocks__" if inside else e["path"]) or not inside and x[0].startswith(e["path"] + ".")), None)
+        if spot is not None:
+            while spot + 1 < len(todo) and not inside and todo[spot + 1][0].startswith(e["path"] + "."):
+                spot += 1
+            out += todo[:spot + 1]
+            del todo[:spot + 1]
+    flush()
+    return out + todo
 
 
 def _roles(parts, helpers=()):
@@ -1163,7 +1270,7 @@ def _top(model, name):
     return ".".join(way) or name
 
 
-def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, lost):
+def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, sure, lost):
     """Did the drawing pass its checks? Every check compares it with what the model really did."""
     notes, asides = {}, {}
     for lists, into in ((doubts, notes), (remarks, asides)):
@@ -1172,15 +1279,22 @@ def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, lost):
                 into.setdefault(d, []).append(i)
     n, every = len(blocks), lambda idx: "Every block" if len(idx) == len(blocks) > 1 else f"Block{'s' * (len(idx) > 1)} {_span(idx)}"
     wrong = [f"{every(idx)}: {d}." for d, idx in notes.items()]
-    odd = [i for i, k in enumerate(times) if k != 1]
+    odd = [i for i, k in enumerate(times) if k < 1]
     if odd:
-        wrong.append(f"{every(odd)}: ran {times[odd[0]]} times for one text. The drawing shows one run.")
-    proven = [i for i, x in enumerate(info) if x.get("proof")]
+        wrong.append(f"{every(odd)}: ran {-times[odd[0]]} times for one text, not always in the same way. The drawing shows the last run.")
+    proven = [i for i, x in enumerate(info) if x.get("proof") is True]
+    rest = [i for i, x in enumerate(info) if x.get("proof") == "rest"]
+    unproven = [i for i, x in enumerate(info) if x.get("heads") and x.get("proof") is None]
+    if unproven:
+        wrong.append(f"{every(unproven)}: the attention could not be worked out again, so only its steps and sizes were read.")
     said = []
     if not notes:
         said.append("Every step from the input to the output of each block is drawn, and every weight in it is accounted for.")
     if proven:
         said.append(f"The attention was worked out again from the Q, K and V in the drawing, and gave the model's own result ({len(proven)} of {n} blocks).")
+    if rest:
+        said.append(f"{every(rest)}: the scores of the attention times V gave the model's own result. How the scores are made was read from the "
+                    "steps, not worked out again.")
     kept = _kept(model, n)
     if kept and not any(x.get("attn") == "MLA" for x in info):
         differ = [i for i in range(n) if kept[i] is not None and kept[i] != keeps[i]]
@@ -1191,9 +1305,24 @@ def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, lost):
             wrong.append(f"{every(differ)}: the model stores {_n(kept[differ[0]])} K and V numbers per token, the drawing says {_n(keeps[differ[0]])}.")
         elif any(keeps):
             said.append("The sizes of K and V are those the model stores.")
+    again = [i for i, k in enumerate(times) if k > 1]
+    if again:
+        said.append(f"{every(again)}: runs {times[again[0]]} times for one text, each time in the same way.")
+    more = [i for i, x in enumerate(info) if x.get("extra") and x.get("proof") is not False]
+    if more:
+        said.append(f"{every(more)}: something is added to the scores of the attention. It is drawn as a step of its own.")
     said += [f"{every(idx)}: {d}." for d, idx in asides.items()]
-    if any(sees):
-        said.append("How far back a block sees comes from the model's settings. It cannot be measured with 4 tokens.")
+    picks = {}
+    for i, x in enumerate(info):
+        if x.get("picks"):
+            picks.setdefault(x["picks"], []).append(i)
+    said += [f"{every(idx)}: picks which earlier tokens it looks at, {_n(k)} at most." for k, idx in picks.items()]
+    if any(sees) or picks or any(x.get("heads") and i not in sure for i, x in enumerate(info)):
+        told = [i for i in range(n) if info[i].get("heads") and i not in sure]
+        if told:
+            said.append(f"{every(told)}: how far back it sees comes from the model's settings. Measuring it would take too long here.")
+        else:
+            said.append("How far back each block sees was measured, not taken from the model's settings.")
     if lost:
         said.append("Not used for text, so not drawn: " + ", ".join(lost[:4]) + (", …" if len(lost) > 4 else "") + ".")
     return {"ok": not wrong, "wrong": wrong, "said": said}
@@ -1281,6 +1410,140 @@ def _weigh(blocks, ends, roles, cfg, tick):
     return out
 
 
+class _Looks(TorchFunctionMode):
+    """Notes for every block how many tokens the last token looks at, and if these are simply the last ones.
+
+    It reads the mask or the attention weights that the model really used."""
+
+    def __init__(self, tokens):
+        super().__init__()
+        self.tokens, self.block, self.seen = tokens, None, {}
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        out = func(*args, **kwargs)
+        name = getattr(func, "__name__", "")
+        if self.block is None or self.block in self.seen or name not in ("scaled_dot_product_attention", "softmax"):
+            return out
+        n, sight = self.tokens, None
+        if name == "softmax":
+            if not (torch.is_tensor(out) and out.dim() >= 3 and out.shape[-2] == n and out.shape[-1] >= n):
+                return out
+            sight = (args[0] if args else kwargs["input"]) > -9e3   # the scores: a small share can round to 0, a mask is far below
+        else:
+            query = args[0] if args else kwargs["query"]
+            if query.shape[-2] != n:
+                return out
+            mask = args[3] if len(args) > 3 else kwargs.get("attn_mask")
+            if mask is None:
+                self.seen[self.block] = n, True
+                return out
+            sight = mask if mask.dtype == torch.bool else mask > -1e3
+        # scores can have more columns than tokens, at the start or at the end (a sink): a token never sees a later one
+        rows = sight[..., -4:, :].flatten(0, -3).any(0)             # the last 4 tokens, over all heads
+        rows = rows[:, :n] if not rows[:, :n].triu(n - 3).any() else rows[:, -n:]
+        far = int(rows[-1].sum())
+        place = torch.arange(n, device=rows.device)
+        last = torch.stack([(place <= r) & (place > r - far) for r in range(n - 4, n)])
+        self.seen[self.block] = far, bool((rows == last).all())
+        return out
+
+
+class _Enough(Exception):
+    pass
+
+
+def _look(model, blocks, tokens, wanted):
+    """{block: how many of these tokens the last one looks at}, running no further than the last wanted block."""
+    mode, handles = _Looks(tokens), []
+    table = model.get_input_embeddings().weight
+    ids = (torch.arange(tokens, device=table.device) * 7 + 11)[None] % table.shape[0]
+
+    def leave(i):
+        mode.block = None
+        if i >= max(wanted):
+            raise _Enough
+    for i, b in enumerate(blocks):
+        handles.append(b.register_forward_pre_hook(lambda m, a, i=i: setattr(mode, "block", i)))
+        handles.append(b.register_forward_hook(lambda m, a, o, i=i: leave(i)))
+    training = [m for m in model.modules() if m.training]
+    try:
+        model.eval()
+        with torch.no_grad(), mode:
+            model(input_ids=ids, use_cache=False)
+    except _Enough:
+        pass
+    finally:
+        for h in handles:
+            h.remove()
+        for m in training:
+            m.training = True
+    return mode.seen
+
+
+def _measure_reach(model, cfg, blocks, info, sees):
+    """How far back every block really sees: (tokens or None for all, the blocks where this was measured)."""
+    names = [k for k in dict.fromkeys(["sliding_window", "attention_window_size", "window_size", *getattr(cfg, "__dict__", {})])
+             if "window" in k and type(_cfg(cfg, k)) is int and _cfg(cfg, k) > 0]
+    attending = [i for i, x in enumerate(info) if x.get("heads")]
+    if not names or not attending:
+        return sees, set(attending)         # there is no window to look for
+    sees, sure, tokens = list(sees), set(), 8
+
+    def note(i, far, last, size):
+        """far tokens were seen: the last ones, or some that the block picks itself."""
+        sure.add(i)
+        sees[i] = size if last else None
+        if not last:
+            info[i]["picks"] = size
+    # a window of 2 for a moment, one setting after the other: a few tokens show which blocks obey it
+    whole = {}
+    for k in names:
+        size = _cfg(cfg, k)
+        if size <= tokens:
+            continue
+        holders = [m for m in model.modules() if type(m.__dict__.get(k)) is int]
+        kept = [(m, m.__dict__[k]) for m in holders]
+        try:
+            for m in (cfg, *holders):
+                setattr(m, k, 2)
+            seen = _look(model, blocks, tokens, attending)
+        except Exception:
+            seen = {}
+        finally:
+            setattr(cfg, k, size)
+            for m, v in kept:
+                setattr(m, k, v)
+        for i, (far, last) in seen.items():
+            if i in attending and i not in sure:
+                if far < tokens:
+                    note(i, far, last, size + far - 2)
+                else:
+                    whole.setdefault(i, k)
+    # the settings and this agree that these see everything
+    sure |= {i for i in whole if i not in sure and not sees[i]}
+    # the settings speak of a window that did not show up: only a text longer than the window can tell
+    open_ = [i for i in attending if i not in sure]
+    kinds, said = {}, list(sees)
+    for i in open_:
+        kinds.setdefault(said[i], i)
+    longest = max(_cfg(cfg, k) for k in names)
+    if open_ and (longest + 2) * sum(_count(b) for b in blocks[:max(kinds.values()) + 1]) < 3e11:
+        size = max(longest + 2, tokens)
+        try:
+            seen = _look(model, blocks, size, list(kinds.values()))
+        except Exception:
+            seen = {}
+        for i in open_:
+            found = seen.get(i, seen.get(kinds[said[i]]))
+            if found and found[0] >= size:
+                sure.add(i)
+                sees[i] = None
+            elif found:
+                note(i, *found, found[0])
+    return sees, sure
+
+
 def _reach(cfg, blocks, info):
     """(does the cache of this block slide, how many tokens back it sees or None for all, the window) for every block."""
     types, window = list(getattr(cfg, "layer_types", None) or []), _cfg(cfg, "sliding_window", "attention_window_size")
@@ -1350,6 +1613,9 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             now = post
             continue
         w, out, k = getattr(m, "weight", None), {"out": _shape(shape)}, None
+        if path == "__steps__":
+            now.append({"k": "part:Arithmetic", "d": _box("part:Arithmetic", "Arithmetic", m) | out})
+            continue
         if m is emb:
             scale = getattr(m, "embed_scale", None)
             scale = float(scale) if scale is not None else 1.0
@@ -1406,6 +1672,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
         info.append(got)
         drawn.append(rows)
     slides, sees, window = _reach(cfg, blocks, info)
+    sees, sure = _measure_reach(model, cfg, blocks, info, sees)
     for i, (b, rows, near) in enumerate(zip(blocks, drawn, sees)):
         path = f"{blocks_name}.{i}"
         for r in rows:
@@ -1455,7 +1722,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     cached = sum(1 for k in keeps if k)
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
-    check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, lost)
+    check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, sure, lost)
     active = [b.pop("active") for b in stats]
     used = head_work = None
     if all(a is not None for a in active):
@@ -1506,5 +1773,5 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     memory = {"weights": total, "longest": longest,      # K and V numbers kept per token, and the window if there is one
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
-    return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check,
+    return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check, "runs": max(map(abs, times)),
             "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}

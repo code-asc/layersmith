@@ -303,7 +303,9 @@ def reach(model):
 def test_reach_of_mixed_blocks():
     assert reach(build(tf.GPTNeoConfig(**NEO))) == "1 block sees last 32, 1 block sees all"
     mixed = build(tf.RecurrentGemmaConfig(**BASE, lru_width=64, attention_window_size=32))
-    assert reach(mixed) == "1 block sees last 32, 2 blocks have no known attention"
+    # transformers 4 ignores the window when it reads a whole text at once: a change in the first of 60 tokens reaches the last one
+    sees = "all" if tf.__version__.startswith("4.") else "last 32"
+    assert reach(mixed) == f"1 block sees {sees}, 2 blocks have no known attention"
     assert fact(inspect_model(mixed), "Memory", "KV cache for 1,000 tokens, 16-bit")[0].endswith("in 1 of 3 blocks")
 
 
@@ -953,19 +955,31 @@ def test_the_check_says_what_it_cannot_vouch_for():
     assert not d["check"]["ok"] and "lost did nothing" in " ".join(d["check"]["wrong"])
     assert fact(d, "How it is built", "Drawing")[0] == "partly read"
 
-    def cheat(layer):           # a different softmax: Q, K and V are right, the result is not what they give
-        def forward(self, hidden_states, **more):
-            q, k, v = (p(hidden_states).view(1, -1, 2, 16).transpose(1, 2) for p in (self.a, self.b, self.c))
-            s = (q @ k.transpose(-1, -2)) / 4
-            s = s + s.roll(1, -1)
-            return self.o((s.softmax(-1) @ v).transpose(1, 2).reshape(1, -1, 32)), None
-        att = layer.self_attn
-        att.a, att.b, att.c, att.o = (torch.nn.Linear(*n, bias=False) for n in ((64, 32), (64, 32), (64, 32), (32, 64)))
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
-            delattr(att, name)
-        att.forward = forward.__get__(att)
-    d = odd(cheat)
+    d = odd(lambda layer: own_attention(layer, after=lambda share: share ** 2))
     assert not d["check"]["ok"] and "gives another result" in " ".join(d["check"]["wrong"])
+
+
+def own_attention(layer, scores=lambda s: s, after=lambda s: s):
+    """Attention written by hand, with something odd done to its scores before or after the softmax."""
+    att = layer.self_attn
+    for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        delattr(att, name)
+    att.a, att.b, att.c, att.o = (torch.nn.Linear(*n, bias=False) for n in ((64, 32), (64, 32), (64, 32), (32, 64)))
+
+    def forward(self, hidden_states, **more):
+        q, k, v = (p(hidden_states).view(1, -1, 2, 16).transpose(1, 2) for p in (self.a, self.b, self.c))
+        s = after(scores((q @ k.transpose(-1, -2)) / 4).softmax(-1))
+        return self.o((s @ v).transpose(1, 2).reshape(1, -1, 32)), None
+    att.forward = forward.__get__(att)
+
+
+def test_an_extra_step_in_the_scores_is_drawn():
+    d = odd(lambda layer: own_attention(layer, scores=lambda s: s + s.roll(1, -1)))
+    rows = next(r["rows"] for r in d["groups"][0]["rows"] if r["k"] == "attn")
+    assert "extra" in [r["k"] for r in rows] and "+ extra" in next(r["d"]["sub"] for r in rows if r["k"] == "core")
+    # what is worked out again and what is only read are told apart
+    text = " ".join(d["check"]["said"])
+    assert "was read from the steps" in text and "worked out again from" not in text
 
 
 def test_the_divisor_is_measured():
@@ -983,3 +997,57 @@ def test_blocks_with_the_same_steps_stay_together():
     d = inspect_model(build(tf.Gemma3nTextConfig(**{**cfg, "intermediate_size": [128] * 10})), "x")
     assert [g["idx"] for g in d["groups"]] == [[0, 2, 4], [1, 3, 5], [6, 8], [7, 9]]
     assert not any((r["d"].get("title") or "x").isdigit() for r in d["pre"] + d["post"])
+
+
+# ---- how far back a block sees is measured on the model itself
+def reach_of(d):
+    return [next(r["rows"][0]["d"].get("sub", "") for r in g["rows"] if r["k"] == "attn") for g in d["groups"]]
+
+
+@pytest.mark.parametrize("window", [6, 4096])           # shorter than the test text, and far longer
+def test_a_window_the_model_obeys_is_measured(window):
+    cfg = tf.MistralConfig(**{**BASE, "num_key_value_heads": 2, "sliding_window": window, "max_position_embeddings": 8192})
+    model = build(cfg)
+    d = inspect_model(model, "x")
+    assert reach_of(d) == [f"sees the last {window:,} tokens"]
+    assert "was measured" in " ".join(d["check"]["said"])
+    assert model.config.sliding_window == window and model.model.layers[0].self_attn.config is model.config        # put back
+
+
+def test_a_window_the_model_ignores_is_not_drawn():
+    """Moshi has a window in its settings but looks at every token."""
+    model = llama()
+    model.config.sliding_window = 6
+    d = inspect_model(model, "x")
+    assert reach_of(d) == [""] and not any("settings" in x for x in d["check"]["said"])
+
+
+@pytest.mark.skipif(not hasattr(tf, "DogeConfig"), reason="this transformers has no Doge")
+def test_a_block_that_picks_its_tokens_is_not_said_to_see_the_last_ones():
+    d = inspect_model(build(tf.DogeConfig(**{**BASE, "num_key_value_heads": 2, "keep_window_size": 100})), "x")
+    assert reach_of(d) == [""] and "picks which earlier tokens it looks at, 100 at most" in " ".join(d["check"]["said"])
+
+
+def test_weights_that_change_other_weights_count_as_used():
+    def change(layer):
+        layer.rate = torch.nn.Parameter(torch.full((64,), 0.5))
+
+        def forward(self, hidden_states, **more):
+            x = hidden_states + (self.rate * 2).abs() * self.self_attn(self.input_layernorm(hidden_states), **more)[0]
+            return x + self.mlp(self.post_attention_layernorm(x))
+        rewire(layer, forward)
+    assert odd(change)["check"]["ok"]
+
+
+@pytest.mark.skipif(not hasattr(tf, "GptOssConfig"), reason="this transformers has no GPT-OSS")
+@pytest.mark.parametrize("how", ["eager", "sdpa"])
+def test_a_window_is_measured_for_each_kind_of_block(how):
+    cfg = tf.GptOssConfig(**{**BASE, "num_hidden_layers": 4, "num_key_value_heads": 2, "head_dim": 16, "sliding_window": 50, "num_local_experts": 4,
+                             "layer_types": ["sliding_attention", "full_attention"] * 2})
+    model = build(cfg)
+    try:
+        model.set_attn_implementation(how)
+    except ValueError:
+        pytest.skip("not made for this model")
+    d = inspect_model(model, "x")
+    assert reach_of(d) == ["sees the last 50 tokens", "sees all earlier tokens"] and d["check"]["ok"]

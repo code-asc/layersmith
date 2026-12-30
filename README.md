@@ -210,7 +210,12 @@ Then it checks the drawing against the model, and shows the result under the nam
   worked out again from the Q, K and V in the drawing gives the model's own result.
 - **Partly read**: something did not add up, and it says what and in which blocks.
 
-Not everything can be checked. How far back a block sees comes from the model's settings, because 4 tokens are too few to measure it.
+How far back a block sees is measured too. layersmith sets the window of the model to 2 for a moment, looks at which tokens each block
+really uses, and puts the setting back. If that changes nothing, it runs a text longer than the window. When that would take too long,
+the page says that the number comes from the model's settings.
+
+Not everything can be checked. If the scores of the attention are made in an unusual way, the extra step is drawn, but not worked out again.
+The page says so for each model. Steps between the layers at the very start and end of a model are drawn, but not checked.
 
 ### Add models from Hugging Face
 
@@ -321,7 +326,12 @@ uv sync
 uv run pytest
 ```
 
-- `src/layersmith/view/` reads and draws models. It never changes one.
+Work on a branch and open a pull request. GitHub then builds the package and runs the tests with the newest and the oldest `transformers`
+that layersmith supports. Merge it into `main` when both are green.
+
+- `tests/test_families.py` draws small versions of the most used model families, and each one has to pass its own check. To add a family,
+  add its name to the list.
+- `src/layersmith/view/` reads and draws models. It leaves them as they were.
 - `python tools/build_demo.py` rebuilds the live demo in `docs/`. Llama and Gemma need `HF_TOKEN`.
 - New kinds of tools get their own folder next to `view/`.
 

@@ -189,6 +189,8 @@ layersmith --help
 - Look at the whole model, only attention, or only the MLP.
 - Highlight what is built differently from any model you pick, or hide what is the same.
 - Click a box to see what the step does, its name in the code and its sizes, for every model.
+- See how the heads share keys and values. Every small frame is one K, V head with the Q heads that use it, and the bold line
+  counts them, such as **8 groups × 4 Q heads**.
 - Click a square to look at another block. Orange squares are blocks built differently.
 - Put the models in the order you want: drag a model's name, or use the arrows next to it.
   In the other views, drag the names at the top.

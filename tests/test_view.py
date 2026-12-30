@@ -810,3 +810,21 @@ def test_cancel_over_http(site):
     assert call(url + "/cancel", {}, **key)[0] == 200             # nothing to cancel is fine
     server.load = lambda name, tell: {**{k: v for k, v in server.data[0].items() if k != "key"}, "name": name}
     assert add(url, "a/again", key)["state"] == "done" and len(server.data) == 2
+
+
+# ---- how the heads share keys and values
+@pytest.mark.parametrize("heads, kv, text", [(4, 4, ""), (4, 2, "2 groups × 2 Q heads"), (4, 1, "1 group × 4 Q heads")])
+def test_heads_are_drawn_in_their_groups(heads, kv, text):
+    cfg = tf.LlamaConfig(vocab_size=100, hidden_size=64, intermediate_size=128, num_hidden_layers=1, num_attention_heads=heads, num_key_value_heads=kv)
+    d = inspect_model(tf.AutoModelForCausalLM.from_config(cfg), "x")
+    rows = [r["d"] for part in d["groups"][0]["rows"] if part["k"] == "attn" for r in part["rows"]]
+    found = [r["split"] for r in rows if r.get("split")]
+    assert [(s["groups"], s["each"], s["drawn"], s["text"], s["more"]) for s in found] == [(kv, heads // kv, kv, text, "")]
+    assert fact(d, "Sizes", "Q heads per K, V head")[1] == heads / kv
+
+
+def test_very_many_heads_are_drawn_in_part():
+    from layersmith.view.inspect import _groups
+    s = _groups(128, 128)
+    assert s["drawn"] == 48 and s["more"] == "and 80 more like these"
+    assert _groups(96, 8)["drawn"] == 8 and _groups(71, 1)["drawn"] == 1 and _groups(64, 8)["drawn"] == 8

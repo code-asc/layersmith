@@ -9,6 +9,16 @@ THEMES = {      # ink, soft ink, lines, panels, highlight, highlight fill, backg
     "light": ("#262626", "#5c5c5c", "#8a8a8a", "#f4f4f3", "#c84a21", "#faece7", "#ffffff"),
     "dark": ("#ececea", "#b0b0ab", "#85857f", "#262625", "#ef8159", "#43271d", "#1c1c1b")}
 
+HEADS = {"light": ("#257de0", "#00b894"), "dark": ("#338ced", "#00a888")}       # Q heads, K and V heads
+
+
+def _frames(s, room):
+    """Where the frames of a head drawing go: columns in a frame, frame width and height, frames in a row, rows."""
+    cols = min(s["each"], 8)
+    w, h = cols * 11 + 6, 9 + -(-s["each"] // cols) * 11 + 5
+    row = max(1, min(s["drawn"], int((room + 5) // (w + 5))))
+    return cols, w, h, row, -(-s["drawn"] // row)
+
 
 @lru_cache(maxsize=None)
 def _width(text, size, bold, mono):
@@ -78,6 +88,7 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
     from matplotlib.patches import Circle, FancyBboxPatch
 
     INK, SOFT, LINE, PANEL, HI, HIBG, BACK = THEMES["dark" if theme == "dark" else "light"]
+    Q, KV = HEADS["dark" if theme == "dark" else "light"]
     blocks = [min(block, m["n"] - 1) for m in data]
     picks = [next(i for i, g in enumerate(m["groups"]) if b in g["idx"]) for m, b in zip(data, blocks)]
     plan = _plan(data, picks, part)
@@ -88,6 +99,8 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
         """The text lines of a box: (text, size, bold, mono, colour)."""
         out = [(t, 13, True, False, INK) for t in _wrap(d["title"], 13, room, bold=True)]
         out += [(t, 11.5, False, False, SOFT) for t in _wrap(d["sub"], 11.5, room)]
+        if d.get("split") and d["split"]["text"]:
+            out += [(d["split"]["text"], 13, True, False, INK), (d["split"]["why"], 11.5, False, False, SOFT)]
         if sizes and d.get("out"):
             for t in d["out"].replace(", K ", "\nK ").replace(", V ", "\nV ").split("\n"):
                 out += [(x, 11, False, True, INK) for x in _wrap(t, 11, room, mono=True)]
@@ -96,6 +109,12 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
     inner = COL - 2 * PAD
     half = (inner - 8) / 2
     tall = lambda ls: 16 + sum(size * 1.38 for _, size, *_ in ls)
+
+    def heads_tall(d):
+        if not d.get("split"):
+            return 0
+        _, _, h, _, rows = _frames(d["split"], inner - 12)
+        return rows * (h + 5) + 24 + (16 if d["split"]["more"] else 0)
 
     def height(d):
         if d is None:
@@ -106,7 +125,7 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
             return 41 + (10 if d["op"] == "×" else 0)
         if d.get("pair"):
             return 15 + max(tall(lay(x, half - 10)) for x in d["pair"] if x)
-        return 15 + tall(lay(d, inner - 12))
+        return 15 + tall(lay(d, inner - 12)) + heads_tall(d)
 
     # vertical positions
     y, tops, spans, frame, last = 78, [], {}, [None, None], None
@@ -150,10 +169,33 @@ def _figure(data, part="all", block=0, sizes=False, theme="light"):
         if tip:
             ax.plot([x - 4, x, x + 4], [y2 - 5, y2 - 1, y2 - 5], color=LINE, lw=1.0, zorder=3)
 
+    def heads(mid, y, s):
+        """Every frame is one K, V head with the Q heads that use it."""
+        cols, w, h, row, rows = _frames(s, inner - 12)
+        for n in range(s["drawn"]):
+            r, c = divmod(n, row)
+            here = min(row, s["drawn"] - r * row)
+            x0, y0 = mid - (here * (w + 5) - 5) / 2 + c * (w + 5), y + r * (h + 5)
+            rect(x0, y0, w, h, BACK, LINE, z=5, r=3)
+            rect(x0 + 3, y0 + 3, w - 6, 5, KV, z=6, r=2)
+            for q in range(s["each"]):
+                rect(x0 + 4 + q % cols * 11, y0 + 11 + q // cols * 11, 9, 9, Q, z=6, r=1.5)
+        y += rows * (h + 5)
+        if s["more"]:
+            words(mid, y, [(s["more"], 11, False, False, SOFT)])
+            y += 16
+        rect(mid - 72, y + 6, 15, 5, KV, z=6, r=2)
+        words(mid - 53, y, [("K, V head", 11, False, False, SOFT)], align="left")
+        rect(mid + 15, y + 4, 9, 9, Q, z=6, r=1.5)
+        words(mid + 28, y, [("Q head", 11, False, False, SOFT)], align="left")
+
     def box(x, y, w, h, d, hot):
         rect(x, y, w, h, HIBG if hot else BACK, HI if hot else LINE, z=4)
         ls = lay(d, w - (12 if w > 200 else 10))
-        words(x + w / 2, y + (h - tall(ls)) / 2 + 7, ls)
+        top = y + (h - tall(ls) - heads_tall(d)) / 2 + 7
+        words(x + w / 2, top, ls)
+        if d.get("split"):
+            heads(x + w / 2, top + tall(ls) - 9, d["split"])
 
     for c, m in enumerate(data):
         x0 = SIDE + c * (COL + GAP)

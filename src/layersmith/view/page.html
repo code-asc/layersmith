@@ -64,6 +64,9 @@ main{overflow-x:auto;padding:14px 16px 24px}
 .box b{font-weight:600;overflow-wrap:anywhere}.box span{color:var(--soft);font-size:12.5px;white-space:pre-line;overflow-wrap:anywhere}
 .box em,.op em{font:12px ui-monospace,Menlo,monospace;color:var(--ink);margin-top:3px;overflow-wrap:anywhere;white-space:pre-line}
 .box.hi{border-color:var(--hi);background:var(--hibg)}
+.box .hm{display:flex;flex-direction:column;align-items:center;margin-top:6px}.hm strong{color:var(--ink);font-size:14px;font-weight:700}.hgs{display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin:6px 0}
+.hg{display:grid;gap:2px;padding:3px;border:1px solid var(--line);border-radius:5px;background:var(--box)}.hm i{display:block;width:9px;height:9px;border-radius:2px}.hm .q{background:var(--p0)}.hm .kv{background:var(--p1);height:6px;border-radius:3px}.hg .kv{grid-column:1/-1;width:auto}
+.box .hk{display:flex;gap:12px;font-size:11.5px}.hk>span{display:inline-flex;gap:5px;align-items:center;font-size:inherit!important}.hk .kv{width:16px}
 .box.sel,.op.sel i{box-shadow:0 0 0 2.5px var(--ink)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;flex:1}
 .pair>div{display:flex;flex-direction:column;align-items:center;min-width:0}
@@ -214,7 +217,12 @@ function plan(V){const out=[],push=(lists,zone,sec)=>lines(lists).forEach(({k,ce
  push(V.map(i=>M[i].post),"post");return out}
 const about=r=>WHAT[r.sec?r.sec+"."+r.k:r.k]||"";
 const wire=t=>$("div","wire"+(t?" tip":""));
-function box(d,hi,go,noSize){const b=$("button","box"+(hi?" hi":""));b.append($("b","",d.title));if(d.sub)b.append($("span","",d.sub));
+// every frame is one K, V head with the Q heads that use it
+function groups(s){const w=$("span","hm"),m=$("span","hgs"),k=$("span","hk"),key=(c,t)=>{const e=$("span");e.append($("i",c),t);return e};m.setAttribute("aria-hidden","true");
+ if(s.text)w.append($("strong","",s.text),$("span","",s.why));
+ for(let n=0;n<s.drawn;n++){const g=$("span","hg");g.style.gridTemplateColumns=`repeat(${Math.min(s.each,8)},9px)`;g.append($("i","kv"));for(let q=0;q<s.each;q++)g.append($("i","q"));m.append(g)}
+ k.append(key("kv","K, V head"),key("q","Q head"));w.append(m);if(s.more)w.append($("span","",s.more));w.append(k);return w}
+function box(d,hi,go,noSize){const b=$("button","box"+(hi?" hi":""));b.append($("b","",d.title));if(d.sub)b.append($("span","",d.sub));if(d.split)b.append(groups(d.split));
  if(d.out&&id("sizes").checked&&!noSize)b.append($("em","",d.out.replace(/, (?=[QKV] )/g,"\n")));b.onclick=go;return b}
 function fill(c,d,ref,first,go,i){
  if(!d){if(c.dataset.lanes){const p=$("div","pair");for(let n=0;n<2;n++){const k=$("div");k.append($("div","pass"));p.append(k)}c.append(p)}else c.append($("div","pass"));return}
@@ -345,7 +353,7 @@ function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
  g.querySelectorAll(".step,.move").forEach(x=>x.remove());
- const d=$("div");d.setAttribute("xmlns","http://www.w3.org/1999/xhtml");d.style.cssText=`padding:20px;width:${W}px;font:14px/1.35 system-ui,sans-serif;color:var(--ink);background:var(--bg);`+["bg","ink","soft","line","panel","hi","hibg","box"].map(v=>`--${v}:${cs.getPropertyValue("--"+v)}`).join(";");
+ const d=$("div");d.setAttribute("xmlns","http://www.w3.org/1999/xhtml");d.style.cssText=`padding:20px;width:${W}px;font:14px/1.35 system-ui,sans-serif;color:var(--ink);background:var(--bg);`+["bg","ink","soft","line","panel","hi","hibg","box","p0","p1"].map(v=>`--${v}:${cs.getPropertyValue("--"+v)}`).join(";");
  const st=$("style","",document.querySelector("style").textContent);d.append(st,g);
  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(d)}</foreignObject></svg>`;
  const give=(u,n)=>{const a=$("a");a.href=u;a.download=n;a.click()},url="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);

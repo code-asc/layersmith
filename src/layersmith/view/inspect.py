@@ -104,6 +104,16 @@ def _factor(total, before, added):
     return ((total - before)[big] / added[big]).median().item() if big.any() and added.abs().max() > 0 else 1.0
 
 
+def _groups(heads, kv):
+    """How the Q heads share the K, V heads. Very many heads are drawn in part, and the rest is counted."""
+    each = heads // kv
+    drawn = kv if heads <= (64 if each == 1 else 128) else max(1, min(kv, 48 // each))
+    text = "" if each == 1 else f"{kv} group{'s' * (kv > 1)} × {each} Q heads"
+    return {"groups": kv, "each": each, "drawn": drawn, "text": text,
+            "why": "" if each == 1 else "each group shares 1 K, V head" if kv > 1 else "the group shares 1 K, V head",
+            "more": f"and {kv - drawn} more like these" if drawn < kv else ""}
+
+
 def _box(kind, title, sub="", mods=()):
     """kind decides the orange colour: same kind = built the same way."""
     info = []
@@ -443,6 +453,8 @@ def _read_attention(w, path, attn, result):
                     "MQA": "all share 1 K, V head (MQA)", "GQA": f"only {kv} K, V heads (GQA)"}[kind]
             word = "heads" if kind in ("MHA", "MLA") else "Q heads"
             box = _box(kind, f"Split: {heads} {word} × {d}" if "Q" in on else f"Split {say(on)} into heads", note)
+            if "K" in on and heads > 1 and heads % kv == 0:
+                box["split"] = _groups(heads, kv)
             box["info"] = _ran(path, flat)
         elif key == "qknorm":
             split = any(k2 == "heads" for k2, _ in plan[:spot])
@@ -1014,6 +1026,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             num("Token vector size", hidden),
             each("Q heads", lambda x: x.get("heads")),
             each("K, V heads", lambda x: x.get("kv")),
+            each("Q heads per K, V head", lambda x: x["heads"] / x["kv"] if x.get("heads") and x.get("kv") else None),
             each("Size of one head", lambda x: x.get("head_dim")),
             each("MLP inner size", wide),
             each("Expansion ratio", lambda x: wide(x) / hidden if wide(x) and hidden else None, "×"),

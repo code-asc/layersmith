@@ -216,7 +216,8 @@ other packed versions, add-ons (LoRA), models that do not write text, and kinds 
 
 ### Remove a model
 
-*On localhost, with two or more models.* The box next to a name hides a model. The **×** removes it from the page. If you loaded it by
+*On localhost, with two or more models.* The box next to a name hides a model, and it stays hidden when you
+refresh the page. The **×** removes it from the page. If you loaded it by
 name, you can tick a box to delete its downloaded files too, and you see how much space that frees. All your projects share those files, so
 layersmith never deletes them unless you tick the box.
 

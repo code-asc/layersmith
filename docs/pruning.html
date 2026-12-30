@@ -346,7 +346,15 @@ function estimate(w){
     if(x){const d=$("div");d.style.cssText=`width:${x/top*100}%;background:var(${col})`;hint(d,`${l} ${bytes(x)}`);t.append(d)}});
    if(k)n.append($("span","","Together "+bytes(w+k)));if(m.longest&&m.longest<est.tokens)n.append($("span","",`Made for at most ${m.longest.toLocaleString("en")} tokens`));
    out.append($("div","",M[i].name),t,n)})};show()}
-function draw(){main.replaceChildren();info.hidden=true;cur=null;
+// what you chose stays after a refresh, for as long as these models are open on localhost
+const KEEP="layersmith-choices",BOXES=["hi","only","sizes"];let ready=false;
+function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
+function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
+  const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
+  known.forEach(([x,on,b])=>{const i=at(x);vis[i]=on!==false;if(b>=0&&b<M[i].n){blk[i]=b;pick[i]=M[i].groups.findIndex(g=>g.idx.includes(b))}});
+  if(!shown().length)vis[order[0]]=true;base=Math.max(0,at(k.base));if(!vis[base])base=shown()[0];BOXES.forEach((b,i)=>id(b).checked=!!k.boxes[i]);
+  if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
+function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
  const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
@@ -449,5 +457,5 @@ if(SERVER){id("add").hidden=id("page").hidden=id("brand").hidden=id("setbtn").hi
  ask("/progress").then(j=>{if(j.state==="working"){start(j.name);follow()}else if(j.models>M.length)location.reload()}).catch(()=>{})}
 id("sizes").checked=START.sizes;M.slice().forEach(add);
 addEventListener("keydown",e=>{if(cur==null||/SELECT|INPUT/.test(e.target.tagName))return;const n=e.key==="ArrowDown"?cur+1:e.key==="ArrowUp"?cur-1:null;if(e.key==="Escape")choose(cur);else if(n!=null&&rows[n]){e.preventDefault();choose(n,true)}});
-bases();draw();
+recall();bases();draw();
 </script></body></html>

@@ -341,6 +341,8 @@ that layersmith supports. Merge it into `main` when both are green.
 - `tests/test_families.py` draws small versions of the most used model families, and each one has to pass its own check. To add a family,
   add its name to the list.
 - `src/layersmith/view/` reads and draws models. It leaves them as they were.
+- To publish a version, raise the number in `pyproject.toml` and `src/layersmith/__init__.py`, merge that, and make a release on GitHub with the
+  tag `v` plus the number. If the tests pass, it goes to PyPI.
 - `python tools/build_demo.py` rebuilds the live demo in `docs/`. Llama and Gemma need `HF_TOKEN`.
 - New kinds of tools get their own folder next to `view/`.
 

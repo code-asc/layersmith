@@ -1,7 +1,8 @@
 name: Tests
 
-# Runs for every pull request, and once more when it reaches main.
+# Runs for every pull request, once more when it reaches main, and before a version is published.
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]

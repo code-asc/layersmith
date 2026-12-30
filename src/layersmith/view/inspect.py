@@ -1811,8 +1811,24 @@ def _share_out(block, path, rows, roles):
     return left and {k: v for k, v in left.items() if k != "all"}
 
 
+def _norms(block, roles):
+    """The L1 and L2 norm of all weights of a block, and of its parts. None if some weights are packed in 4 or 8 bits."""
+    names = list(block.named_parameters())
+    if not names or not all(p.is_floating_point() for _, p in names):
+        return {"l1": None, "l2": None, "l1_parts": None, "l2_parts": None}
+    one, two = ({"attn": 0.0, "mlp": 0.0, "other": 0.0} for _ in range(2))
+    for path, p in names:
+        part = next((r for n, r in roles.items() if path.startswith(n + ".")), "other")
+        exact = torch.float32 if p.device.type == "mps" else torch.float64      # millions of small numbers are added up
+        one[part] += torch.linalg.vector_norm(p.detach(), 1, dtype=exact).item()
+        two[part] += torch.linalg.vector_norm(p.detach(), 2, dtype=exact).item() ** 2
+    if not all(math.isfinite(x) for x in (*one.values(), *two.values())):
+        return {"l1": None, "l2": None, "l1_parts": None, "l2_parts": None}
+    return {"l1": sum(one.values()), "l2": math.sqrt(sum(two.values())), "l1_parts": one, "l2_parts": {k: math.sqrt(x) for k, x in two.items()}}
+
+
 def _weigh(blocks, ends, roles, cfg, tick):
-    """Numbers for every block: its weights, how many are zero, their usual size, and how far it moves a token."""
+    """Numbers for every block: its weights, their norms, how many are zero, their usual size, and how far it moves a token."""
     n, top, _ = _experts(cfg)
     real = lambda x: x if x is not None and math.isfinite(x) else None
     out = []
@@ -1833,6 +1849,7 @@ def _weigh(blocks, ends, roles, cfg, tick):
             else:
                 active += p.numel()
         got["active"] = active
+        got.update(_norms(b, roles[i]))
         seen, zeros, _ = _scan(b.parameters())
         got["zeros"] = zeros / seen if seen else None
         big = [p.detach() for p in b.parameters() if p.is_floating_point() and p.dim() >= 2]

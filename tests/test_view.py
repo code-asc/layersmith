@@ -1364,3 +1364,34 @@ def test_blocks_that_differ_are_not_called_repeated():
 def test_one_block_in_every_place():
     d = inspect_model(repeated([0, 0, 0])[0], "x")
     assert d["check"]["ok"] and d["repeats"] == "only one block, used 3 times"
+
+
+# ---- the norm of every block
+def test_norms_are_those_of_torch():
+    model = llama()
+    with torch.no_grad():
+        model.model.layers[1].mlp.up_proj.weight *= 3
+    d = inspect_model(model, "x")
+    for block, got in zip(model.model.layers, d["blocks"]):
+        every = torch.cat([p.detach().flatten().double() for p in block.parameters()])
+        assert got["l1"] == pytest.approx(torch.norm(every, 1).item()) and got["l2"] == pytest.approx(torch.norm(every, 2).item())
+        attn = torch.cat([p.detach().flatten().double() for p in block.self_attn.parameters()])
+        assert got["l1_parts"]["attn"] == pytest.approx(torch.norm(attn, 1).item())
+        assert got["l2_parts"]["attn"] == pytest.approx(torch.norm(attn, 2).item())
+        assert sum(got["l1_parts"].values()) == pytest.approx(got["l1"])
+    assert d["blocks"][1]["l1_parts"]["mlp"] > 1.4 * d["blocks"][0]["l1_parts"]["mlp"]
+
+
+def test_norms_in_half_precision_do_not_overflow():
+    model = llama().to(torch.float16)
+    with torch.no_grad():
+        model.model.layers[0].mlp.up_proj.weight.fill_(100.0)       # the squares do not fit in 16 bits
+    got = inspect_model(model, "x")["blocks"][0]
+    assert got["l2_parts"]["mlp"] > 100 and got["l1_parts"]["mlp"] > 64 * 128 * 100
+
+
+def test_no_norm_for_packed_weights():
+    from layersmith.view.inspect import _norms
+    block = torch.nn.Module()
+    block.weight = torch.nn.Parameter(torch.ones(4, dtype=torch.uint8), requires_grad=False)
+    assert _norms(block, {})["l1"] is None

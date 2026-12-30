@@ -29,7 +29,7 @@ a.btn{text-decoration:none;color:inherit}
 .isset{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border:1px solid var(--ok);background:var(--okbg);border-radius:8px;padding:8px 12px}.isset b{color:var(--ok)}.isset b::before,#setbtn.has::after{content:"\2713";font-weight:700;margin-right:7px}.isset .btn{padding:3px 10px}
 #setbtn.has{border-color:var(--ok);background:var(--okbg);color:var(--ok);font-weight:600}#setbtn.has::after{margin:0 0 0 7px}
 #given{display:grid;gap:6px}
-#saver{position:relative}#saver .btn::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+#saver,#opts{position:relative}#optmenu{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:max-content;max-width:calc(100vw - 32px);background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:12px 14px;display:grid;gap:11px;justify-items:start}#savebtn::after,#optbtn::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
 #savemenu{position:absolute;z-index:8;top:calc(100% + 5px);left:0;width:270px;background:var(--box);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 26px #0003;padding:5px}
 #savemenu>*{display:block;width:100%;box-sizing:border-box;text-align:left;border:0;background:none;color:inherit;text-decoration:none;padding:7px 10px;border-radius:6px;cursor:pointer}#savemenu>:hover,#savemenu>:focus{background:var(--panel)}#savemenu small{display:block;color:var(--soft);font-size:12.5px}
 #job{position:fixed;z-index:10;right:18px;bottom:18px;width:390px;max-width:calc(100vw - 36px);box-sizing:border-box;background:var(--box);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0005;padding:15px 17px}
@@ -153,6 +153,14 @@ paint();OS.addEventListener("change",paint);
   <button data-v="all">Whole model</button><button data-v="attn">Attention</button><button data-v="mlp">MLP</button><button data-v="diff">Differences</button><button data-v="blocks">Blocks</button><button data-v="stats">Stats</button><button data-v="code">Code</button></div>
   <span id="saver"><button class="btn" id="savebtn" aria-haspopup="menu" aria-expanded="false" aria-controls="savemenu">Save</button>
    <div id="savemenu" role="menu" aria-label="Save" hidden><button id="save" role="menuitem" tabindex="-1" hidden>Picture<small>The drawing you see now</small></button><a id="page" role="menuitem" tabindex="-1" href="/download" hidden>Page<small>Everything in one file you can send</small></a></div></span>
+  <span id="opts"><button class="btn" id="optbtn" aria-expanded="false" aria-controls="optmenu">Options</button>
+   <div id="optmenu" role="group" aria-label="Options" hidden>
+    <span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
+    <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
+    <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label>
+    <label class="opt" data-draw><input type="checkbox" id="params" checked>Show parameters</label>
+    <span class="opt" data-draw id="in"><label for="bits">Size in memory</label> <select id="bits"><option value="0">as loaded</option><option value="32">in 32-bit</option><option value="16">in 16-bit</option><option value="8">in 8-bit</option><option value="4">in 4-bit</option></select></span>
+    <span class="opt" data-draw role="group" aria-label="Norm of each block">Norm of each block <label class="opt"><input type="checkbox" id="l1">L1</label> <label class="opt"><input type="checkbox" id="l2">L2</label></span></div></span>
   <form id="add" hidden><label for="addname">Add from Hugging Face</label><span id="find"><input id="addname" type="text" placeholder="Search models, e.g. qwen3" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" required><div id="hits" hidden><p id="hint" role="status"></p><div id="list" role="listbox" aria-label="Models on Hugging Face"></div><div id="other"></div></div></span><button class="btn">Add model</button></form>
   <button class="btn" id="setbtn" aria-expanded="false" aria-controls="set" hidden>Settings</button>
   <div class="seg" role="group" aria-label="Colours" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div></div>
@@ -169,11 +177,6 @@ paint();OS.addEventListener("change",paint);
  <p id="say" role="status" hidden></p>
  <section id="job" aria-label="Loading a model" hidden><div class="top"><h2 id="jobname"></h2><button class="btn" id="jobhide">Hide</button></div><ol id="steps"></ol><div class="foot"><p id="jobfoot"></p><button class="btn" id="jobstop">Cancel</button></div></section>
  <button id="mini" type="button" hidden><span><b></b><i></i></span><span class="track"><i></i></span><small><span></span><u>Show details</u></small></button>
- <div><span class="opt hot"><input type="checkbox" id="hi" checked><label for="hi">Highlight what differs from</label> <select id="base" aria-label="Compare against"></select></span>
-  <label class="opt" data-draw><input type="checkbox" id="only">Hide steps that are the same</label>
-  <label class="opt" data-draw><input type="checkbox" id="sizes">Show result sizes for 4 tokens</label>
-  <label class="opt" data-draw><input type="checkbox" id="params" checked>Show parameters</label>
-  <span class="opt" data-draw id="in"><label for="bits">Size in memory</label> <select id="bits"><option value="0">as loaded</option><option value="32">in 32-bit</option><option value="16">in 16-bit</option><option value="8">in 8-bit</option><option value="4">in 4-bit</option></select></span></div>
  <div id="chips" role="group" aria-label="Models to show"></div>
  <section id="drop" role="group" aria-label="Remove a model" hidden><b id="dropname"></b><p id="dropnote"></p>
   <label id="dropfiles" hidden><input type="checkbox" id="dropdel"><span><span id="dropsize"></span><small>All your projects share these files. This cannot be undone, but you can download them again.</small></span></label>
@@ -288,7 +291,8 @@ function drawing(){
    m.append(arrow("‹","Previous block",k-1));
    for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");hint(t,`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k)+"\n"+blockCost(i,n));t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
    m.append(sq,arrow("›","Next block",k+1));if(M[i].repeats)w.append($("small","warn",M[i].repeats));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
-   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));const twin=M[i].same?M[i].same.flatMap((x,n)=>x===M[i].same[k]&&n!==k?[n]:[]):[];if(twin.length)w.append($("small","warn",`the very same weights as block ${twin.join(", ")}`));else if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
+   const q=g[pick[i]],about=$("div");about.append(w.lastChild);w.append(about);hint(about,`Block ${k}\n${blockCost(i,k)}`+normText(M[i].blocks[k]));const N=["l1","l2"].filter(x=>id(x).checked);if(counts()){about.append($("small","n",amount(q)+" in this block"));if(q.rest)w.append($("small","",`${few(q.rest.n)} of them in ${q.rest.names}, not in a box`));const twin=M[i].same?M[i].same.flatMap((x,n)=>x===M[i].same[k]&&n!==k?[n]:[]):[];if(twin.length)w.append($("small","warn",`the very same weights as block ${twin.join(", ")}`));else if(q.also)w.append($("small","",`${few(q.also.n)} of them are shared with other blocks`))}
+   if(N.length){const b=M[i].blocks[k];w.append($("small","n",b.l1==null?"no norm: some weights are packed or not finite":N.map(x=>`${x.toUpperCase()} norm ${norm(b[x])}`).join(", ")))}
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};
@@ -344,9 +348,12 @@ const tip=id("tip"),big=x=>x>=1e9?(x/1e9).toFixed(2)+"B":x>=1e6?(x/1e6).toFixed(
 const pct=x=>x===0?"0%":x<.001?"under 0.1%":(x*100).toFixed(1)+"%",small=x=>String(+x.toPrecision(3));
 const hint=(e,t)=>{const show=()=>{tip.textContent=t;tip.hidden=false;const r=e.getBoundingClientRect(),w=tip.offsetWidth;tip.style.left=Math.max(4,Math.min(innerWidth-w-4,r.left+r.width/2-w/2))+"px";tip.style.top=Math.max(4,r.top-tip.offsetHeight-5)+"px"},hide=()=>{tip.hidden=true};
  e.onmouseenter=e.onfocus=show;e.onmouseleave=e.onblur=hide};
+const norm=x=>x>=1e3?big(x):small(x),normText=b=>b.l1==null?"":`\nL1 norm ${norm(b.l1)}, L2 norm ${norm(b.l2)}`;
 const MEASURES=[
- {t:"Weights in each block",w:"A lower bar is a block that was made smaller, or built differently.",f:big,v:b=>b.attn+b.mlp+b.other,parts:b=>[[b.other,"var(--p3)"],[b.mlp,"var(--p2)"],[b.attn,"var(--p1)"]]},
+ {t:"Weights in each block",w:"A lower bar is a block that was made smaller, or built differently.",f:big,v:b=>b.attn+b.mlp+b.other,of:b=>b,parts:b=>[[b.other,"var(--p3)"],[b.mlp,"var(--p2)"],[b.attn,"var(--p1)"]]},
  {t:"How far each block moves a token",w:"The size of what the block adds, next to the size of the token coming in. Measured on 4 fixed test tokens, so read it as a hint. A block near 0 did almost nothing to them.",f:small,v:b=>b.move},
+ {t:"L1 norm of each block",w:"All weights of the block added up without their sign. The colours show how much comes from each part. A block with fewer weights has a lower norm, so compare blocks of the same size.",f:norm,v:b=>b.l1,of:b=>b.l1_parts,parts:b=>b.l1_parts?[[b.l1_parts.other,"var(--p3)"],[b.l1_parts.mlp,"var(--p2)"],[b.l1_parts.attn,"var(--p1)"]]:[]},
+ {t:"L2 norm of each block",w:"The root of the sum of all squared weights, so large weights count for more than in L1. The colours show which part causes it. A lot of grey means a few large numbers in the norm layers, not the attention or the MLP.",f:norm,v:b=>b.l2,of:b=>b.l2_parts,parts:b=>b.l2_parts?[["other","var(--p3)"],["mlp","var(--p2)"],["attn","var(--p1)"]].map(([k,c])=>[b.l2?b.l2_parts[k]**2/b.l2:0,c]):[]},
  {t:"Usual size of a weight",w:"The root mean square of the weight matrices. A block that stands out was trained, scaled or damaged differently.",f:small,v:b=>b.rms},
  {t:"Weights that are exactly zero",w:"Shows pruning that sets weights to zero but leaves the sizes as they are.",f:pct,v:b=>b.zeros,none:"No block has a noticeable share of zero weights."}];
 function perBlock(){
@@ -359,15 +366,16 @@ function perBlock(){
   const g=$("div","meas");g.style.gridTemplateColumns=`repeat(${V.length},minmax(170px,1fr))`;w.append(g);
   V.forEach(i=>{const c=$("div"),p=$("div","plot"),B=M[i].blocks,vals=B.map(q.v),hi=Math.max(...vals.map(x=>x??0)),at=vals.indexOf(hi),even=vals.every(x=>x===hi);
    c.append($("div","",M[i].name));
-   B.forEach((b,n)=>{const v=vals[n],e=$("button"),t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q.parts?`, ${share(v,M[i].size.n)} of the whole model\nAttention ${q.f(b.attn)}, MLP ${q.f(b.mlp)}, other ${q.f(b.other)}`:"");
+   B.forEach((b,n)=>{const v=vals[n],e=$("button");let t=`Block ${n}: ${v==null?"no number":q.f(v)}`+(q===MEASURES[0]?`, ${share(v,M[i].size.n)} of the whole model`:""),of=q.of&&q.of(b);
+    if(of)t+=`\nAttention ${q.f(of.attn)}, MLP ${q.f(of.mlp)}, other ${q.f(of.other)}`;
     e.setAttribute("aria-label",`${M[i].name}, ${t.replace("\n",". ")}. Show this block.`);hint(e,t);
     (q.parts?q.parts(b):[[v,"var(--p0)"]]).forEach(([x,col])=>{if(!x||x/top<.004&&q.parts)return;const s=$("i");s.style.cssText=`height:${Math.max(x/top*78,1)}px;background:${col}`;e.append(s)});
     e.onclick=()=>{blk[i]=n;pick[i]=M[i].groups.findIndex(x=>x.idx.includes(n));view="all";draw();scrollTo(0,0)};p.append(e)});
    c.append(p,$("div","peak",even?`${q.f(hi)} in all ${B.length} blocks`:`Highest: ${q.f(hi)} in block ${at}`));g.append(c)})}
  const d=$("details"),s=$("div","scroll"),t=$("table"),h=t.createTHead().insertRow(),b=t.createTBody();d.append($("summary","","Show these numbers as a table"),s);s.append(t);
- ["Model","Block","Attention","MLP","Other","Moves a token","Weight size","Zero"].forEach(x=>h.append($("th","",x)));
+ ["Model","Block","Attention","MLP","Other","L1 norm","L2 norm","Moves a token","Weight size","Zero"].forEach(x=>h.append($("th","",x)));
  const or=(f,x)=>x==null?"–":f(x);
- V.forEach(i=>M[i].blocks.forEach((x,n)=>{const r=b.insertRow();[M[i].name,n,big(x.attn),big(x.mlp),big(x.other),or(small,x.move),or(small,x.rms),or(pct,x.zeros)].forEach(v=>r.append($("td","",v)))}));w.append(d)}
+ V.forEach(i=>M[i].blocks.forEach((x,n)=>{const r=b.insertRow();[M[i].name,n,big(x.attn),big(x.mlp),big(x.other),or(norm,x.l1),or(norm,x.l2),or(small,x.move),or(small,x.rms),or(pct,x.zeros)].forEach(v=>r.append($("td","",v)))}));w.append(d)}
 // ---- the code of every layer, with the lines that did not run faded
 const SECTIONS=[["block","The block"],["attn","Attention"],["mlp","MLP"],["other","Norms and other parts"],["functions","Functions they use"],["torch","PyTorch layers"]],opened=new Set();
 const TOKEN=/("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfuRBFU]{0,2}"(?:\\.|[^"\\\n])*"|[rbfuRBFU]{0,2}'(?:\\.|[^'\\\n])*')|(#[^\n]*)|\b(def|class|return|if|elif|else|for|while|in|not|and|or|is|with|as|try|except|finally|raise|import|from|pass|break|continue|lambda|yield|assert|del|global|nonlocal|async|await|None|True|False)\b|\b(\d[\w.]*)/g;
@@ -446,7 +454,7 @@ function estimate(w){
    if(k)n.append($("span","","Together "+bytes(w+k)));if(m.longest&&m.longest<est.tokens)n.append($("span","",`Made for at most ${m.longest.toLocaleString("en")} tokens`));
    out.append($("div","",M[i].name),t,n)})};show()}
 // what you chose stays after a refresh, for as long as these models are open on localhost
-const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params"];let ready=false;
+const KEEP="layersmith-choices",BOXES=["hi","only","sizes","params","l1","l2"];let ready=false;
 function keep(){if(!SERVER||!ready)return;try{localStorage.setItem(KEEP,JSON.stringify({view,code:codeAs,base:M[base].key,boxes:BOXES.map(k=>id(k).checked),bits:id("bits").value,models:order.map(i=>[M[i].key,vis[i],blk[i]])}))}catch(e){}}
 function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStorage.getItem(KEEP)),at=x=>M.findIndex(m=>m.key===x),known=k.models.filter(([x])=>at(x)>=0);if(!known.length)return;
   const first=known.map(([x])=>at(x));order.splice(0,order.length,...first,...order.filter(i=>!first.includes(i)));
@@ -455,7 +463,7 @@ function recall(){ready=true;if(!SERVER)return;try{const k=JSON.parse(localStora
   if(k.code==="list")codeAs="list";if(document.querySelector(`[data-v="${k.view}"]`))view=k.view;id("chips").replaceChildren();order.forEach(chip);several()}catch(e){}}
 function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  document.querySelectorAll("#seg button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===view));
- const d=!["diff","stats","blocks","code"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks"||view==="code";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("in").hidden=!d||!counts();id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
+ const d=!["diff","stats","blocks","code"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks"||view==="code";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("in").hidden=!d||!counts();id("opts").hidden=[...id("optmenu").children].every(e=>e.hidden);if(id("opts").hidden)options(false);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():view==="code"?codes():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
  g.querySelectorAll(".step,.move,.proof").forEach(x=>x.remove());
@@ -470,9 +478,12 @@ id("savebtn").onclick=()=>menu(id("savemenu").hidden);id("page").onclick=()=>men
 id("saver").onkeydown=e=>{if(id("savemenu").hidden)return;const l=items(),n=l.indexOf(document.activeElement);
  if(e.key==="Escape"){e.stopPropagation();menu(false,true)}else if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();e.stopPropagation();l[(n+(e.key==="ArrowDown"?1:-1)+l.length)%l.length].focus()}};
 id("saver").addEventListener("focusout",e=>{if(e.relatedTarget&&!id("saver").contains(e.relatedTarget))menu(false)});addEventListener("pointerdown",e=>{if(!id("saver").contains(e.target))menu(false)});
+const options=on=>{const m=id("optmenu");m.hidden=!on;id("optbtn").setAttribute("aria-expanded",on);if(on){m.style.left=0;m.style.left=Math.min(0,innerWidth-16-m.getBoundingClientRect().right)+"px"}};
+id("optbtn").onclick=()=>options(id("optmenu").hidden);id("opts").onkeydown=e=>{if(e.key==="Escape"&&!id("optmenu").hidden){e.stopPropagation();options(false);id("optbtn").focus()}};
+id("opts").addEventListener("focusout",e=>{if(e.relatedTarget&&!id("opts").contains(e.relatedTarget))options(false)});addEventListener("pointerdown",e=>{if(!id("opts").contains(e.target))options(false)});
 const themes=()=>document.querySelectorAll("#theme button").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.t===theme);b.onclick=()=>{theme=b.dataset.t;try{localStorage.setItem("layersmith-theme",theme)}catch(e){}paint();themes()}});themes();
 const sel=id("base");function bases(){sel.replaceChildren();shown().forEach(i=>sel.append(new Option(M[i].name,i,false,i===base)))}
-sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes","params","bits"].forEach(k=>id(k).onchange=draw);
+sel.onchange=()=>{base=+sel.value;draw()};["hi","only","sizes","params","bits","l1","l2"].forEach(k=>id(k).onchange=draw);
 document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{view=b.dataset.v;draw();scrollTo(0,0)});
 function add(m){const i=M.indexOf(m),n=Math.min(START.block,m.n-1);vis[i]=true;order.push(i);blk[i]=n;pick[i]=m.groups.findIndex(g=>g.idx.includes(n));chip(i);several()}
 function chip(i){const m=M[i],e=$("span","opt"),l=$("label"),c=$("input");c.type="checkbox";c.checked=vis[i];c.onchange=()=>{vis[i]=c.checked;if(!shown().length){vis[i]=c.checked=true;return}if(!vis[base])base=shown()[0];bases();draw()};l.append(c,m.name);e.append(l);

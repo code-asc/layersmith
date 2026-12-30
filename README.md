@@ -19,10 +19,10 @@ also works for models you have changed yourself, such as pruned ones. Your model
 ## Install
 
 ```bash
-pip install git+https://github.com/code-asc/layersmith
+pip install layersmith
 ```
 
-With uv, use `uv add git+https://github.com/code-asc/layersmith`. You need Python 3.10 or newer.
+With uv, use `uv add layersmith`. You need Python 3.10 or newer.
 
 ### Models that need a token
 

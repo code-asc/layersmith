@@ -861,7 +861,9 @@ def test_blocks_that_reuse_k_and_v(kind):
     assert built["Position"] == "RoPE" and built["K, V reused"] == "in 2 of 6 blocks" and built["MLP"].startswith("GeGLU")
     assert built["Attention reach"] == "3 blocks see last 2, 3 blocks see all" and "or" not in built["MLP"]
     assert fact(d, "Sizes", "MLP inner size")[1] == 96
-    assert built["Parts not drawn"] == ("altup, laurel" if kind == "Gemma3n" else "none")
+    assert built["Drawing"] == "checked" and d["check"]["ok"], d["check"]["wrong"]
+    names = [r["d"]["title"] for r in d["groups"][0]["rows"] if r["k"].startswith("part:")]
+    assert names == (["altup: predict", "laurel", "altup: correct", "altup: scale_corrected_output"] if kind == "Gemma3n" else []) + ["Per-layer input"]
     assert "pos" not in [r["k"] for r in d["pre"]]                  # the second embedding is not a position table
 
 
@@ -882,8 +884,102 @@ def test_no_reach_is_shown_without_a_window():
 
 @pytest.mark.skipif(not hasattr(tf, "Qwen4TextConfig"), reason="this transformers has no Qwen 4")
 def test_helper_parts_are_not_taken_for_attention():
-    from layersmith.view.inspect import _role
+    small = dict(BASE, num_hidden_layers=4, num_key_value_heads=2, head_dim=16)
+    d = inspect_model(build(tf.Qwen4TextConfig(**small)), "x")
+    for g in d["groups"]:
+        kinds = [r["k"] for r in g["rows"]]
+        assert kinds.count("attn") == kinds.count("mlp") == 1 and "part:attn_hyper_connection" in kinds
 
-    class Qwen4TextGatedResidual(torch.nn.Module):
-        pass
-    assert _role("attn_hyper_connection", Qwen4TextGatedResidual()) is None
+
+# ---- a design nobody has seen before: every step has to show up, or the page has to say that it does not
+def odd(change):
+    model = llama().eval()
+    for layer in model.model.layers:
+        change(layer)
+    return inspect_model(model, "odd")
+
+
+def rewire(layer, forward):
+    layer.forward = forward.__get__(layer)
+
+
+def test_an_unknown_part_is_drawn_where_it_runs():
+    def change(layer):
+        layer.zorp = torch.nn.Sequential(torch.nn.Linear(64, 5), torch.nn.Tanh(), torch.nn.Linear(5, 64))
+
+        def forward(self, hidden_states, **more):
+            a = self.input_layernorm(hidden_states)
+            side = self.zorp(a)
+            x = hidden_states + self.self_attn(a, **more)[0] + side
+            return x + self.mlp(self.post_attention_layernorm(x))
+        rewire(layer, forward)
+    d = odd(change)
+    keys = [r["k"] for r in d["groups"][0]["rows"]]
+    assert keys == ["n1", "part:zorp", "attn", "add1", "n3", "mlp", "add2"] and d["check"]["ok"]
+    box = d["groups"][0]["rows"][1]["d"]
+    assert box["sub"] == "64 → 5, tanh, 5 → 64" and "self_attn" in box["note"]
+
+
+def test_attention_is_found_whatever_it_is_called():
+    def change(layer):
+        layer.flubber, layer.wibble = layer.self_attn, layer.mlp
+        del layer.self_attn, layer.mlp
+
+        def forward(self, hidden_states, **more):
+            x = hidden_states + self.flubber(self.input_layernorm(hidden_states), **more)[0]
+            return x + self.wibble(self.post_attention_layernorm(x))
+        rewire(layer, forward)
+    d = odd(change)
+    assert [r["k"] for r in d["groups"][0]["rows"]] == ["n1", "attn", "add1", "n3", "mlp", "add2"]
+    assert fact(d, "Sizes", "K, V heads")[1] == 2 and d["check"]["ok"]
+
+
+def test_plain_arithmetic_in_a_block_is_drawn():
+    def change(layer):
+        def forward(self, hidden_states, **more):
+            x = hidden_states + self.self_attn(self.input_layernorm(hidden_states), **more)[0]
+            y = self.mlp(self.post_attention_layernorm(x))
+            return torch.cummax(x, 1).values + y * 0.5
+        rewire(layer, forward)
+    rows = odd(change)["groups"][0]["rows"]
+    assert any(r["k"] == "part:Arithmetic" and "cummax" in r["d"]["sub"] for r in rows)
+    assert [r["d"]["sub"] for r in rows if r["k"].startswith("add")] == ["add to token", "add to token, scaled"]
+
+
+def test_the_check_says_what_it_cannot_vouch_for():
+    def unused(layer):
+        layer.lost = torch.nn.Parameter(torch.ones(4))
+    d = odd(unused)
+    assert not d["check"]["ok"] and "lost did nothing" in " ".join(d["check"]["wrong"])
+    assert fact(d, "How it is built", "Drawing")[0] == "partly read"
+
+    def cheat(layer):           # a different softmax: Q, K and V are right, the result is not what they give
+        def forward(self, hidden_states, **more):
+            q, k, v = (p(hidden_states).view(1, -1, 2, 16).transpose(1, 2) for p in (self.a, self.b, self.c))
+            s = (q @ k.transpose(-1, -2)) / 4
+            s = s + s.roll(1, -1)
+            return self.o((s.softmax(-1) @ v).transpose(1, 2).reshape(1, -1, 32)), None
+        att = layer.self_attn
+        att.a, att.b, att.c, att.o = (torch.nn.Linear(*n, bias=False) for n in ((64, 32), (64, 32), (64, 32), (32, 64)))
+        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            delattr(att, name)
+        att.forward = forward.__get__(att)
+    d = odd(cheat)
+    assert not d["check"]["ok"] and "gives another result" in " ".join(d["check"]["wrong"])
+
+
+def test_the_divisor_is_measured():
+    cfg = tf.GraniteConfig(**{**BASE, "num_key_value_heads": 2, "attention_multiplier": 0.05})
+    model = build(cfg)
+    model.set_attn_implementation("eager")
+    d = inspect_model(model, "x")
+    assert "√400" in next(r["d"]["sub"] for p in d["groups"][0]["rows"] if p["k"] == "attn" for r in p["rows"] if r["k"] == "core") and d["check"]["ok"]
+
+
+def test_blocks_with_the_same_steps_stay_together():
+    cfg = dict(BASE, num_hidden_layers=10, num_key_value_heads=2, head_dim=16, sliding_window=2, num_kv_shared_layers=4, laurel_rank=4,
+               hidden_size_per_layer_input=8, vocab_size_per_layer_input=500, activation_sparsity_pattern=[0.0] * 10,
+               layer_types=["sliding_attention", "full_attention"] * 5)
+    d = inspect_model(build(tf.Gemma3nTextConfig(**{**cfg, "intermediate_size": [128] * 10})), "x")
+    assert [g["idx"] for g in d["groups"]] == [[0, 2, 4], [1, 3, 5], [6, 8], [7, 9]]
+    assert not any((r["d"].get("title") or "x").isdigit() for r in d["pre"] + d["post"])

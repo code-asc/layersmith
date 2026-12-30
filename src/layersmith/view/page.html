@@ -67,6 +67,8 @@ main{overflow-x:auto;padding:14px 16px 24px}
 .box .hm{display:flex;flex-direction:column;align-items:center;margin-top:6px}.hm strong{color:var(--ink);font-size:14px;font-weight:700}.hgs{display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin:6px 0}
 .hg{display:grid;gap:2px;padding:3px;border:1px solid var(--line);border-radius:5px;background:var(--box)}.hm i{display:block;width:9px;height:9px;border-radius:2px}.hm .q{background:var(--p0)}.hm .kv{background:var(--p1);height:6px;border-radius:3px}.hg .kv{grid-column:1/-1;width:auto}
 .box .hk{display:flex;gap:12px;font-size:11.5px}.hk>span{display:inline-flex;gap:5px;align-items:center;font-size:inherit!important}.hk .kv{width:16px}
+.proof{display:inline-block;margin-top:5px;border:1px solid var(--ok);background:var(--okbg);color:var(--ok);border-radius:20px;padding:1px 10px;font-size:12px;font-weight:600;cursor:pointer}.proof::before{content:"\2713";margin-right:5px}.proof.part{border-color:var(--hi);background:var(--hibg);color:var(--hi)}.proof.part::before{content:"!"}
+.why{margin:10px 0 0;padding-left:20px;display:grid;gap:6px;max-width:95ch}.why .bad{color:var(--hi);font-weight:600}
 .box.sel,.op.sel i{box-shadow:0 0 0 2.5px var(--ink)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;flex:1}
 .pair>div{display:flex;flex-direction:column;align-items:center;min-width:0}
@@ -233,6 +235,12 @@ function fill(c,d,ref,first,go,i){
   o.append($("i",hi?"hi":"",d.op),s);o.onclick=go;c.append(o);return}
  if(d.pair){const p=$("div","pair");d.pair.forEach(x=>{const k=$("div");if(x)k.append(wire(true),box(x,hi,go));else k.append($("div","pass"));p.append(k)});c.append(p);return}
  if(!first)c.append(wire(true));c.append(box(d,hi,go))}
+// did the drawing pass its checks against what the model really did
+function proof(i){const c=M[i].check,b=$("button","proof"+(c.ok?"":" part"),c.ok?"Checked":"Partly read");b.setAttribute("aria-label",`${M[i].name}: ${c.ok?"checked":"partly read"}. Show why.`);
+ b.onclick=()=>{if(cur!=null)choose(cur);if(info.dataset.of===String(i)&&!info.hidden){info.hidden=true;return}
+  info.replaceChildren();info.dataset.of=i;const t=$("div","top"),shut=$("button","btn","Close"),l=$("ul","why");shut.onclick=()=>{info.hidden=true;b.focus()};
+  t.append($("b","",`${M[i].name}: ${c.ok?"the drawing matches what the model did on 4 tokens":"some of it could not be fully read"}`),shut);
+  c.wrong.forEach(x=>l.append($("li","bad",x)));c.said.forEach(x=>l.append($("li","",x)));info.append(t,l);info.hidden=false};return b}
 function drawing(){
  const V=shown(),b=V.indexOf(base),grid=$("div","grid");grid.id="grid";main.append(grid);
  grid.style.gridTemplateColumns=`repeat(${V.length},minmax(215px,1fr))`;
@@ -240,7 +248,7 @@ function drawing(){
  V.forEach((i,c)=>{const e=$("div","cell"),h=$("div","head"),name=$("div","name",M[i].name);
   const go=(t,l,to)=>{const b=$("button","move",t);b.setAttribute("aria-label",`Move ${M[i].name} ${l}`);b.disabled=to==null;b.onclick=()=>{move(i,to);const [x,y]=main.querySelectorAll(".head")[shown().indexOf(i)].querySelectorAll(".move");(l==="left"?x.disabled?y:x:y.disabled?x:y).focus()};return b};
   if(V.length>1)h.append(go("←","left",V[c-1]),name,go("→","right",V[c+1]));else h.append(name);
-  drags(e,i);e.append(h,$("div","cls",M[i].cls),$("div","gap"));put(e,c,row)});row++;
+  drags(e,i);e.append(h,$("div","cls",M[i].cls),proof(i),$("div","gap"));put(e,c,row)});row++;
  let R=plan(V);
  if(id("only").checked)R=R.filter(r=>r.cells[0]&&r.cells[0].label||!r.cells.every((d,c)=>same(d,r.cells[0],V[c],V[0])));
  if(view!=="all")R=R.filter(r=>r.sec===view);
@@ -251,7 +259,7 @@ function drawing(){
    const m=$("div","map"),sq=$("div","sq"),arrow=(t,l,n)=>{const b=$("button","step",t);b.setAttribute("aria-label",l+" of "+M[i].name);b.disabled=n<0||n>=M[i].n;b.onclick=()=>go(n);return b};
    m.append(arrow("‹","Previous block",k-1));
    for(let n=0;n<M[i].n;n++){const t=$("button",n===k?"on":mine.includes(n)?"":"odd");t.title=`Block ${n}`+(mine.includes(n)?"":", built differently from block "+k);t.setAttribute("aria-label",`Show block ${n} of ${M[i].name}`);t.setAttribute("aria-pressed",n===k);t.onclick=()=>go(n);sq.append(t)}
-   m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));if((M[i].skipped||[]).length)w.append($("small","",`Not drawn: ${M[i].skipped.join(", ")}`));
+   m.append(sq,arrow("›","Next block",k+1));w.append(m,$("small","",`Showing block ${k}`+(note?", "+note:"")));
    e.append(w);put(e,c,row)});row++};
  const close=()=>{V.forEach((i,c)=>{const e=$("div","cell");e.append(view==="all"?wire():$("div","gap"));put(e,c,row)});row++;
   V.forEach((i,c)=>put($("div","frame"),c,top,row));for(const k in range)V.forEach((i,c)=>put($("div","panel"),c,...range[k]))};
@@ -267,7 +275,7 @@ function drawing(){
 function choose(n,move){
  document.querySelectorAll(".sel").forEach(e=>e.classList.remove("sel"));
  if(n===cur&&!move){cur=null;info.hidden=true;return}
- cur=n;const r=rows[n],V=shown();r.els.forEach(e=>e.querySelectorAll(".box,.op").forEach(x=>x.classList.add("sel")));
+ cur=n;delete info.dataset.of;const r=rows[n],V=shown();r.els.forEach(e=>e.querySelectorAll(".box,.op").forEach(x=>x.classList.add("sel")));
  info.replaceChildren();const t=$("div","top"),nav=(x,l,to)=>{const b=$("button","btn",x);b.setAttribute("aria-label",l);b.disabled=!rows[to];b.onclick=()=>{choose(to,true);const g=info.querySelector(`[aria-label="${l}"]`);if(g&&!g.disabled)g.focus()};return b};
  const shut=$("button","btn","Close");shut.onclick=()=>choose(n);
  t.append(nav("← Back","Previous step",n-1),nav("Next →","Next step",n+1),$("p","",about(r)),shut);info.append(t);
@@ -353,7 +361,7 @@ function draw(){keep();main.replaceChildren();info.hidden=true;cur=null;
  const d=!["diff","stats","blocks"].includes(view);tip.hidden=true;id("hi").parentElement.hidden=M.length<2||view==="blocks";document.querySelectorAll("[data-draw]").forEach(e=>e.hidden=!d||e.contains(id("only"))&&M.length<2);id("save").hidden=!d||self!==top;id("saver").hidden=id("save").hidden&&!SERVER;
  view==="diff"?diffs():view==="stats"?stats():view==="blocks"?perBlock():drawing()}
 async function save(){const g=id("grid").cloneNode(true),W=id("grid").offsetWidth+40,H=id("grid").offsetHeight+40,cs=getComputedStyle(document.documentElement);
- g.querySelectorAll(".step,.move").forEach(x=>x.remove());
+ g.querySelectorAll(".step,.move,.proof").forEach(x=>x.remove());
  const d=$("div");d.setAttribute("xmlns","http://www.w3.org/1999/xhtml");d.style.cssText=`padding:20px;width:${W}px;font:14px/1.35 system-ui,sans-serif;color:var(--ink);background:var(--bg);`+["bg","ink","soft","line","panel","hi","hibg","box","p0","p1"].map(v=>`--${v}:${cs.getPropertyValue("--"+v)}`).join(";");
  const st=$("style","",document.querySelector("style").textContent);d.append(st,g);
  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(d)}</foreignObject></svg>`;

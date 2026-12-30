@@ -198,6 +198,20 @@ layersmith --help
   In the other views, drag the names at the top.
 - Click **Save** to keep the drawing as a picture. On localhost you can also save the whole page as one file.
 
+### Is the drawing right?
+
+layersmith does not look a model up in a list. It runs 4 tokens and follows them through every block, from its input to its output, so it
+also works for a model that came out today. A part is recognised by what it does, not by its name. A part that layersmith does not know
+is drawn as a box in the place where it runs, with its layers and where its result goes.
+
+Then it checks the drawing against the model, and shows the result under the name. Click it to see why:
+
+- **Checked**: every step and every weight of each block is drawn, the sizes of K and V are those the model stores, and attention that is
+  worked out again from the Q, K and V in the drawing gives the model's own result.
+- **Partly read**: something did not add up, and it says what and in which blocks.
+
+Not everything can be checked. How far back a block sees comes from the model's settings, because 4 tokens are too few to measure it.
+
 ### Add models from Hugging Face
 
 *On localhost.* Type part of a name to search Hugging Face, most downloaded first, or paste a link to a model. Each result shows

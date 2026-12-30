@@ -3,6 +3,7 @@ import inspect
 import json
 import math
 import re
+import sys
 from pathlib import Path
 
 import torch
@@ -56,7 +57,8 @@ def _count(m):
 
 
 def _is_norm(m):
-    return "norm" in type(m).__name__.lower()
+    # a class can have "norm" in the name of its model, as in RobertaPreLayerNormAttention
+    return "norm" in type(m).__name__.lower() and not any(_io(x) for x in m.modules())
 
 
 def _norm_name(m):
@@ -156,7 +158,7 @@ def _signature(block):
 
 
 # ---------------------------------------------------------------- watching one part run
-ACTS = r"silu|swish|gelu|relu|tanh|sigmoid|softplus|^mish"
+ACTS = r"silu|swish|gelu|elu|tanh|sigmoid|softplus|^mish"
 
 
 def _shape(shape):
@@ -176,16 +178,18 @@ def _flat(x):
 
 
 def _is_act(m):
-    return not list(m.parameters()) and bool(re.search(ACTS, type(m).__name__.lower()))
+    # a few have a handful of learned numbers, such as PReLU
+    return not list(m.children()) and _count(m) < 9 and bool(re.search(ACTS, type(m).__name__.lower()))
 
 
 class _Watch(TorchFunctionMode):
     """Notes every layer and tensor operation inside one attention or MLP, and which
     result feeds which step. That gives the real order, not a guessed one."""
 
-    def __init__(self):
+    def __init__(self, whose=None):
         super().__init__()
-        self.on, self.depth = False, 0
+        self.on, self.depth, self.pending = False, 0, None
+        self.whose = whose      # for a whole block: finds the part whose code is running
         self.made = {}          # memory of the K and V of every block so far: (block, the tensor, so that it stays alive)
 
     def start(self, module, args, kwargs, path, block=None):
@@ -263,7 +267,10 @@ class _Watch(TorchFunctionMode):
         if name == "scaled_dot_product_attention":
             get = lambda i, key: args[i] if len(args) > i else kwargs.get(key)
             more = {"qkv": [self.node(get(i, k)) for i, k in enumerate(("query", "key", "value"))],
-                    "masked": get(3, "attn_mask") is not None or bool(get(5, "is_causal")), "scale": get(6, "scale")}
+                    "masked": get(3, "attn_mask") is not None or bool(get(5, "is_causal")), "scale": get(6, "scale"),
+                    "mask": get(3, "attn_mask"), "causal": bool(get(5, "is_causal"))}
+        if self.whose:
+            more["owner"] = self.whose(None)
         self.add(name, ins, out, **more)
         return out
 
@@ -272,14 +279,15 @@ class _Watch(TorchFunctionMode):
         if self.on:
             if not self.depth:
                 self.calls.append((path, m))
-                m._cmp_ins = [self.node(t) for t in _flat([args, kwargs])]
+                self.pending = [self.node(t) for t in _flat([args, kwargs])], self.whose and self.whose(m)
             self.depth += 1
 
     def leave(self, path, m, out):
         if self.on:
             self.depth -= 1
             if not self.depth:
-                self.add(type(m).__name__, m.__dict__.pop("_cmp_ins"), out, m=m, path=path)
+                (ins, owner), self.pending = self.pending, None
+                self.add(type(m).__name__, ins, out, m=m, path=path, **({"owner": owner} if self.whose else {}))
 
     def origin(self, node):
         """The block that made this K or V, or None if this block made it."""
@@ -347,7 +355,14 @@ def _merge(a, b):
     return out + a[i:] + b[j:]
 
 
-_last = lambda path: path.split(".")[-1]
+
+
+def _last(path):
+    """The last name in a path. A number alone says nothing, so it keeps the name of its list."""
+    way = path.split(".")
+    return ".".join(way[-2:]) if way[-1].isdigit() and len(way) > 1 else way[-1]
+
+
 _arrow = lambda m: "{} → {}".format(*_io(m))
 
 
@@ -375,6 +390,52 @@ def _generic(path, calls, label):
     return [{"k": "label", "d": {"label": label, "kind": label}}] + rows
 
 
+def _measured_root(w, score, soft):
+    """What Q·K is divided by before the softmax, squared, read from the numbers. None if they do not agree on one."""
+    try:
+        points = (w.keep[score["ins"][0]].double() @ w.keep[score["ins"][1]].double())
+        given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].double().reshape(points.shape)
+        big = (given > -1e3) & (points.abs() > points.abs().max() * 0.05)
+        share = (given[big] / points[big])
+        middle = share.median()
+        if middle <= 0 or not bool(((share - middle).abs() < 2e-2 * middle).all()):
+            return None
+        root = float(middle) ** -2
+        return round(root) if abs(root - round(root)) < 0.02 * root else round(root, 2)
+    except Exception:
+        return None
+
+
+def _attention_adds_up(w, core, parts, root, out):
+    """Work the attention out again from the Q, K and V that were found. True if the result is what the model got."""
+    close = lambda a, b: a.shape == b.shape and bool(torch.isclose(a, b, rtol=2e-2, atol=2e-2 * float(b.abs().max()) + 1e-6).all())
+    num = lambda x: x.detach().double().nan_to_num()
+    real = num(w.keep[out])
+    if core:
+        q, k, v = (num(w.keep[n]) for n in core["qkv"])
+        if k.shape[-3] != q.shape[-3]:
+            k, v = (x.repeat_interleave(q.shape[-3] // x.shape[-3], -3) for x in (k, v))
+        points = q @ k.transpose(-1, -2) / math.sqrt(root)
+        mask = core["mask"]
+        if mask is not None:
+            points = points.masked_fill(~mask, -math.inf) if mask.dtype == torch.bool else points + mask.double()
+        elif core["causal"]:
+            points = points.masked_fill(torch.ones(points.shape[-2:], dtype=torch.bool, device=points.device).triu(1), -math.inf)
+        return close(points.softmax(-1).nan_to_num() @ v, real)
+    q, score, soft, weigh, v = parts
+    if score["name"].strip("_") not in ("matmul", "bmm") or weigh["name"].strip("_") not in ("matmul", "bmm"):
+        return None
+    left, right = (num(w.keep[n]) for n in score["ins"][:2])
+    given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].detach().double()
+    points = (left @ right / math.sqrt(root)).reshape(given.shape)
+    gap = given - points
+    if not bool(((gap.abs() <= 2e-2 * points.abs().max() + 1e-6) | (gap < -1e3)).all()):
+        return False
+    share = given.softmax(-1).nan_to_num()
+    value = num(w.keep[v])
+    return close(share.reshape(*value.shape[:-2], *share.shape[-2:]) @ value, real)
+
+
 def _read_attention(w, path, attn, result):
     """Turn the notes of one attention run into rows."""
     ev = w.events
@@ -385,7 +446,7 @@ def _read_attention(w, path, attn, result):
         masked, scale, alibi = core["masked"], core["scale"], False
         root = round(scale ** -2) if scale else w.shapes[q][-1]
     else:
-        soft = next((e for e in ev if e["name"] == "softmax" and "x" in w.tags[e["outs"][0]]), None)
+        soft = next((e for e in ev if e["name"].lower() == "softmax" and "x" in w.tags[e["outs"][0]]), None)
         two = lambda e: e["name"] in ("matmul", "__matmul__", "bmm", "baddbmm", "einsum") and sum(
             "x" in w.tags[i] for i in e["ins"]) >= 2
         score = [e for e in w.before(soft["outs"][0]) if two(e)] if soft else []
@@ -403,8 +464,13 @@ def _read_attention(w, path, attn, result):
         alibi = "alibi" in used
         masked = "mask" in used or any(e["name"].startswith("masked_fill") or e["name"] == "where" for e in inner)
         scaling = getattr(attn, "scaling", None)
-        root = round(scaling ** -2) if isinstance(scaling, float) and 0 < scaling < 1 else w.shapes[q][-1]
+        root = _measured_root(w, score, soft) or (
+            round(scaling ** -2) if isinstance(scaling, float) and 0 < scaling <= 1 else w.shapes[q][-1])
 
+    try:
+        proof = None if alibi else _attention_adds_up(w, core, None if core else (q, score, soft, weigh, v), root, out_node)
+    except Exception:           # an unusual form of the product: it cannot be worked out again
+        proof = None
     b, t = w.shapes[0][0], w.shapes[0][-2]
     d = w.shapes[q][-1]
     size = lambda n: math.prod(w.shapes[n])
@@ -540,7 +606,7 @@ def _read_attention(w, path, attn, result):
     kind = "MLA" if latent else "MHA" if kv == heads else "MQA" if kv == 1 else "GQA"
     title = {"MHA": "Attention, one K, V per head"}.get(kind, f"Attention, {kind}")
     rows.insert(0, {"k": "label", "d": {"label": title, "kind": title + (", reuse" if reuse is not None else "")}})
-    return {"rows": rows, "plus": plus, "reuse": reuse, "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
+    return {"rows": rows, "plus": plus, "reuse": reuse, "proof": proof, "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
             "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None}
 
 
@@ -636,16 +702,6 @@ def _read_mlp(w, path, mlp, result):
 
 
 # ---------------------------------------------------------------- running the model once
-def _parts(block):
-    """The layers of a block. A wrapper that holds the norms and the attention together, as in DBRX, is opened up."""
-    for name, m in block.named_children():
-        inner = list(m.named_children())
-        if "norm" in type(m).__name__.lower() and any(_role(n, x) == "attn" for n, x in inner):
-            yield from ((f"{name}.{n}", x) for n, x in inner)
-        else:
-            yield name, m
-
-
 def _experts(cfg):
     """(number of experts, how many run for each token, their inner size), None where the settings do not say."""
     look = lambda *names: _cfg(cfg, *names, default=_cfg(getattr(cfg, "ffn_config", None), *names))
@@ -654,187 +710,516 @@ def _experts(cfg):
             look("moe_intermediate_size", "intermediate_size", "ffn_hidden_size"))
 
 
-def _role(name, m):
+def _hint(name, m):
+    """What the names say. Only a hint: what a part does decides, see _roles."""
     name = _last(name)
-    if re.search(r"dropout|identity", type(m).__name__.lower()):
-        return None
-    if _is_norm(m):
-        return "norm"
-    # these mix several copies of the token vector around the attention and the MLP, whatever they are named after
-    if re.search(r"hyper_?connection|residual$", type(m).__name__.lower()):
-        return None
     attn, mlp = r"attn|attention|mixer|mamba|ssm|recurrent|temporal|conv", r"mlp|ffn|feed_?forward|moe|ff\b"
     # the name in the block says more than the class: GptOssMLP has "ssm" in it, RecurrentGemmaMlp "recurrent"
     for text, order in ((name.lower(), (("attn", attn), ("mlp", mlp))), (type(m).__name__.lower(), (("mlp", mlp), ("attn", attn)))):
         for role, words in order:
             if re.search(words, text):
                 return role
-    return "mlp" if _io(m) or _is_act(m) else None
+    return None
+
+
+_idle = lambda m: bool(re.search(r"dropout|identity|droppath", type(m).__name__.lower()))
+_plain = lambda m: _is_norm(m) or _idle(m) or _is_act(m) or bool(_io(m))        # one simple layer, nothing to look into
+_bare = lambda name: name.strip("_")
+_ADD, _MUL = r"i?add|radd|i?sub|rsub", r"i?mul|rmul|multiply|i?truediv|div|divide|true_divide"
+# these only move, cut or convert numbers
+_MOVES = (r"(re)?view|reshape|(un)?flatten|transpose|swapaxes|permute|movedim|t|contiguous|to|type|type_as|float|half|double|bfloat16|clone|detach|"
+          r"get|getitem|setitem|unsqueeze|squeeze|expand|expand_as|broadcast_to|chunk|split|tensor_split|unbind|select|narrow|dropout|copy|"
+          r"index_select|cpu|cuda|requires_grad|data|view_as|reshape_as")
+
+
+def _mixes_tokens(m, args, kwargs, x):
+    """Run the part again with another first token. If other tokens come out different, the part looks across tokens."""
+    try:
+        text = x.shape.index(1) + 1 if x.dim() > 3 else x.dim() - 2      # the axis after the batch of one
+        y = x.clone()
+        y.select(text, 0).add_(1 + y.select(text, 0).abs().mean())
+        swap = lambda v: y if v is x else v
+        with torch.no_grad():
+            a, b = (_tensor(m(*[f(v) for v in args], **{k: f(v) for k, v in kwargs.items()})) for f in (lambda v: v, swap))
+        text = a.shape.index(1) + 1 if a.dim() > 3 else a.dim() - 2
+        a, b = (v.narrow(text, 1, v.shape[text] - 1).float().nan_to_num() for v in (a, b))
+        return bool((a - b).abs().max() > 1e-6 * a.abs().max())
+    except Exception:
+        return None
+
+
+def _steps(events, tags, shapes):
+    """A part in a few words, in the order it runs: its layers with their sizes, and the arithmetic between them."""
+    out = []
+    for e in events:
+        m, name = e["m"], _bare(e["name"])
+        if m is not None:
+            if _idle(m):
+                continue
+            text = _arrow(m) if _io(m) else _norm_name(m) if _is_norm(m) else _act_name(type(m).__name__) if _is_act(m) else type(m).__name__
+        elif re.search(ACTS, name):
+            text = _act_name(name)
+        elif re.fullmatch(_MOVES, name):
+            continue
+        else:
+            text = "+" if re.fullmatch(_ADD, name) else "×" if re.fullmatch(_MUL, name) else name.replace("_", " ")
+        if not out or out[-1] != text:
+            out.append(text)
+    return ", ".join(out[:7]) + (", …" if len(out) > 7 else "")
 
 
 def _trace(model, blocks_name, blocks, cfg, tick):
-    outside, inside = [], [[] for _ in blocks]
-    ends, parts, handles = {}, {}, []
-    watch = _Watch()
-    hook = lambda m, f: handles.append(m.register_forward_hook(f, with_kwargs=True))
+    """Run 4 tokens. Every block is followed from its input to its output, and every part of it is looked into."""
+    outside, flows, ends, times, handles = [], [None] * len(blocks), {}, [0] * len(blocks), []
+    where, holders = {}, set()
+
+    def whose(child):
+        """(path in the block, method) of the code that runs right now; child is the layer it is calling."""
+        f, found = sys._getframe(2), None
+        while f is not None:
+            if "self" in f.f_code.co_varnames[:1]:
+                me = f.f_locals.get("self")
+                if isinstance(me, nn.Module) and me is not child:
+                    if found is None:
+                        found = me, f.f_code.co_name
+                    elif me is found[0] and f.f_code.co_name not in ("__call__", "_call_impl", "_wrapped_call_impl"):
+                        found = me, f.f_code.co_name
+                    elif me is not found[0]:
+                        break
+            f = f.f_back
+        return (where.get(id(found[0]), ""), found[1]) if found else ("", "")
+
+    watch, outer = _Watch(), _Watch(whose)
     pre = lambda m, f: handles.append(m.register_forward_pre_hook(f, with_kwargs=True))
+    hook = lambda m, f: handles.append(m.register_forward_hook(f, with_kwargs=True))
     first = lambda a, k: a[0] if a else k.get("hidden_states")
 
     for name, m in model.named_modules():
         if name == blocks_name or name.startswith(blocks_name + "."):
             continue
-        if not list(m.children()) or _is_norm(m):
+        if not list(m.children()) or _is_norm(m) or list(m.parameters(recurse=False)):
             hook(m, lambda m, a, k, o, name=name: outside.append((name, m, _tensor(o).shape if _tensor(o) is not None else ())))
     pre(blocks[0], lambda m, a, k: outside.append(("__blocks__", None, ())))
 
-    def count(*_):
-        tick(1)             # returns nothing: a value here would replace the block's output
-
-    def finish(i, name, role, path, m, out):
+    def look_into(path, m, args, kwargs, out):
+        """Read a part in every way that fits. Which one counts is decided when the whole block is known."""
         watch.on = False
-        got = None
+        got = {"m": m, "attn": None, "mlp": None, "moe": any("expert" in p[len(path):] for p, _ in watch.calls)}
         try:
             result = watch.node(_tensor(out))
-            if role == "attn":
-                got = _read_attention(watch, path, m, result)
-            elif any("expert" in p[len(path):] for p, _ in watch.calls):
-                got = _read_moe(path, watch.calls, cfg)
-            else:
-                got = _read_mlp(watch, path, m, result)
-        except Exception:           # unknown design: fall through to the plain list
-            got = None
-        if got is None:
-            got = {"rows": _generic(path, watch.layers(), type(m).__name__), "plus": False}
-        parts[i, name] = got
+        except Exception:
+            result = None
+        for role, read in (("attn", lambda: _read_attention(watch, path, m, result)),
+                           ("mlp", lambda: _read_moe(path, watch.calls, cfg) if got["moe"] else _read_mlp(watch, path, m, result))):
+            if role == "mlp" and got["attn"]:
+                continue
+            try:
+                got[role] = read()
+            except Exception:       # not built like that
+                pass
+        inner = watch.before(result) if result is not None else []
+        got["steps"] = _steps(inner or watch.events, watch.tags, watch.shapes)
+        got["ran"] = [(p, x) for p, x in dict((p, x) for p, x in watch.layers() if not isinstance(x, str)).items()]
+        got["list"] = _generic(path, watch.layers(), type(m).__name__)
+        got["soft"] = any(e["name"].lower() in ("softmax", "scaled_dot_product_attention") for e in watch.events)
+        got["again"] = (args, kwargs, _tensor(first(args, kwargs)))
         watch.ids = watch.keep = watch.events = watch.shared = watch.owner = None
+        return got
 
-    for i, block in enumerate(blocks):
-        hook(block, lambda m, a, k, o, i=i: ends.__setitem__(
-            i, (_copy(first(a, k)), _copy(o), _tensor(first(a, k)))))
-        hook(block, count)
-        for name, m in _parts(block):
-            role, path = _role(name, m), f"{blocks_name}.{i}.{name}"
-            hook(m, lambda m, a, k, o, i=i, name=name: inside[i].append(
-                (name, m, _copy(first(a, k)), _copy(o), _tensor(first(a, k)), _tensor(o))))
-            if role in ("attn", "mlp") and list(m.children()):
-                pre(m, lambda m, a, k, path=path, i=i: watch.start(m, a, k, path, i))
-                for n, sub in m.named_modules():
-                    if n and (not list(sub.children()) or _io(sub) or _is_norm(sub)) and not isinstance(sub, nn.ModuleList):
-                        pre(sub, lambda s, a, k, p=f"{path}.{n}": watch.enter(p, s, a, k))
-                        hook(sub, lambda s, a, k, o, p=f"{path}.{n}": watch.leave(p, s, o))
-                hook(m, lambda m, a, k, o, i=i, name=name, role=role, path=path: finish(i, name, role, path, m, o))
+    def start(i, b, a, k):
+        outer.start(b, a, k, f"{blocks_name}.{i}", i)
+        outer.parts, outer.top = {}, None
+
+    def enter(i, name, m, a, k, simple):
+        if not outer.on:
+            return
+        outer.enter(name, m, a, k)
+        if outer.depth == 1:
+            outer.top = name
+            if not _plain(m):
+                watch.start(m, a, k, f"{blocks_name}.{i}.{name}", i)
+        elif simple:
+            watch.enter(f"{blocks_name}.{i}.{name}", m, a, k)
+
+    def leave(i, name, m, a, k, o, simple):
+        if not outer.on:
+            return
+        if outer.depth > 1:
+            if simple:
+                watch.leave(f"{blocks_name}.{i}.{name}", m, o)
+        elif watch.on:
+            outer.parts[name] = look_into(f"{blocks_name}.{i}.{name}", m, a, k, o)
+        outer.leave(name, m, o)
+
+    def finish(i, b, a, k, o):
+        times[i] += 1
+        ends[i] = (_copy(first(a, k)), _copy(o), _tensor(first(a, k)))
+        if outer.on:
+            outer.on = False
+            out = _tensor(o)
+            end = outer.ids.get(id(out)) if out is not None else None
+            chain = outer.before(end) if end is not None else []
+            for e in chain:         # a factor of exactly 1 changes nothing
+                if e["m"] is None and re.fullmatch(_MUL, _bare(e["name"])):
+                    one = next((n for n in e["ins"] if "x" in outer.tags[n]), None)
+                    x, y = (outer.keep[one] if one is not None else None), outer.keep[e["outs"][0]]
+                    e["idle"] = x is not None and x.shape == y.shape and bool(torch.equal(x, y))
+            flows[i] = {"events": outer.events, "chain": chain, "tags": outer.tags, "shapes": outer.shapes, "maker": outer.maker,
+                        "parts": outer.parts, "holders": holders, "end": end, "start": outer.ids.get(id(_tensor(first(a, k)))),
+                        "used": {id(outer.keep[n]) for e in chain for n in e["ins"] if "param" in outer.tags[n]}}
+            outer.ids = outer.keep = outer.shared = None
+        tick(1)
+
+    for i, b in enumerate(blocks):
+        pre(b, lambda m, a, k, i=i: start(i, m, a, k))
+        where[id(b)] = ""
+        open_up = set()
+        for name, m in b.named_children():          # a wrapper that holds the norms and the attention together, as in DBRX
+            if "norm" in type(m).__name__.lower() and any(_hint(n, x) == "attn" for n, x in m.named_children()):
+                open_up.add(name)
+        for name, m in b.named_modules():
+            if not name:
+                continue
+            where[id(m)] = name
+            if name in open_up or isinstance(m, (nn.ModuleList, nn.ModuleDict)):
+                holders.add(name)
+                continue
+            simple = not list(m.children()) or bool(_io(m)) or _is_norm(m)
+            pre(m, lambda m, a, k, i=i, name=name, simple=simple: enter(i, name, m, a, k, simple))
+            hook(m, lambda m, a, k, o, i=i, name=name, simple=simple: leave(i, name, m, a, k, o, simple))
+        hook(b, lambda m, a, k, o, i=i: finish(i, m, a, k, o))
 
     was_training = [m for m in model.modules() if m.training]
     try:
         model.eval()
         table = model.get_input_embeddings().weight
         ids = torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0]
-        with torch.no_grad(), watch:
+        with torch.no_grad(), outer, watch:
             # transformers 4 hands K and V to later blocks through the cache only
             model(input_ids=ids, use_cache=any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
-        return outside, inside, ends, parts, None
+        error = None
     except Exception as e:
-        return outside, inside, ends, parts, e
+        error = e
     finally:
         for h in handles:
             h.remove()
-        for m in model.modules():
-            m.__dict__.pop("_cmp_ins", None)
-        for m in was_training:
-            m.training = True
+    if error is None:
+        known = {}
+        for flow in flows:
+            for name, p in (flow or {"parts": {}})["parts"].items():
+                key = type(p["m"]), _last(name)
+                if not p["attn"] and key not in known:
+                    known[key] = _mixes_tokens(p["m"], *p["again"])
+                p["mixes"] = True if p["attn"] else known[key]
+                del p["again"]
+    for m in was_training:
+        m.training = True
+    return outside, flows, ends, times, error
 
 
-def _block(path, events, ends, parts):
-    """One block as rows. The '+' signs are found from the real numbers."""
-    seq = []
-    for name, m, x, y, x_raw, y_raw in events:
-        role = _role(name, m)
-        if role is None:
+def _roles(parts, helpers=()):
+    """What every part of a block does. Attention is what weighs tokens against each other, whatever it is called.
+
+    helpers are parts that hand several results to the block, such as hyper-connections: they steer, they are not the MLP.
+    """
+    roles = {n: "attn" for n, p in parts.items() if p["attn"]}
+    parts = {n: p for n, p in parts.items() if n not in helpers}
+    for n, p in parts.items():
+        if n not in roles and not p["mixes"] and (_hint(n, p["m"]) == "mlp" or p["moe"] and p["mlp"]):
+            roles[n] = "mlp"
+    good = [n for n, r in roles.items() if r == "mlp" and parts[n]["mlp"]]
+    if good:                                    # named like an MLP, but not built like one, next to a real one
+        roles = {n: r for n, r in roles.items() if r != "mlp" or n in good}
+    if "attn" not in roles.values():            # Mamba and the like take the place of attention
+        across = [n for n, p in parts.items() if n not in roles and (p["mixes"] or p["mixes"] is None and _hint(n, p["m"]) == "attn")]
+        roles.update({n: "attn" for n in [n for n in across if parts[n]["soft"]] or across})
+    if "mlp" not in roles.values():
+        bends = [n for n, p in parts.items() if n not in roles and p["mlp"] and not p["mlp"]["rows"][0]["d"]["label"].endswith("no activation")]
+        roles.update({n: "mlp" for n in bends[-1:]})
+    return roles
+
+
+def _block(path, block, flow):
+    """One block as (rows, facts, what each part does, doubts). Everything between its input and its output gets a row."""
+    if not flow or not flow["chain"]:
+        return [], {}, {}, ["its steps could not be followed from input to output"], []
+    parts, tags, shapes, maker = flow["parts"], flow["tags"], flow["shapes"], flow["maker"]
+    needed = {n for e in flow["chain"] for n in e["ins"]} | {flow["end"]}
+    helpers = {e["path"] for e in flow["chain"] if e["m"] is not None and len(needed & set(e["outs"])) > 1}
+    roles, doubts, remarks = _roles(parts, helpers), [], []
+    hangs = lambda e: [n for n in e["ins"] if "x" in tags[n]]
+
+    # 1. sort the events: what is it, and whose code ran it
+    def owner(e):
+        name, method = e.get("owner") or ("", "")
+        while name and name in flow["holders"]:
+            name = name.rpartition(".")[0]
+        return name, method
+
+    items = []              # [kind, name, events]
+    for e in flow["chain"]:
+        m, op, (own, method) = e["m"], _bare(e["name"]), owner(e)
+        if m is not None and _idle(m) or m is None and re.fullmatch(_MOVES, op) or e.get("idle"):
             continue
-        if role == "mlp" and name not in parts:       # MLP layers kept loose in the block
-            if seq and seq[-1][0] == "mlp" and seq[-1][1] is None:
-                seq[-1][2].append((f"{path}.{name}", m))
-                seq[-1][4], seq[-1][6] = y, y_raw
-            else:
-                seq.append(["mlp", None, [(f"{path}.{name}", m)], x, y, x_raw, y_raw])
+        if own and not (m is not None and e["path"] in roles):
+            kind, name = "part", f"{own}.{method}" if method != "forward" else own
+        elif m is None:
+            kind = "loose" if re.search(ACTS, op) else "+" if re.fullmatch(_ADD, op) and len(set(hangs(e))) > 1 else "scale" if (
+                re.fullmatch(_MUL, op) and all("x" in tags[n] or math.prod(shapes[n]) <= max(shapes[e["outs"][0]][-1], 1) for n in e["ins"])
+                and len(set(hangs(e))) == 1) else "math"
+            name = op
         else:
-            seq.append([role, name, m, x, y, x_raw, y_raw])
+            name = e["path"]
+            kind = "norm" if _is_norm(m) else roles.get(name) or ("part" if name in parts else "loose")
+        if items and (kind in ("math", "+", "scale") and items[-1][0] == kind or kind == "part" and items[-1][:2] == [kind, name] or
+                      items[-1][0] == "loose" and (kind == "loose" or kind == "math" and re.fullmatch(_MUL, op))):
+            items[-1][2].append(e)
+        else:
+            items.append([kind, name, [e]])
+    # loose layers are the MLP when the block has no other
+    if "mlp" not in roles.values():
+        spots = [it for it in items if it[0] == "loose" and sum(1 for e in it[2] if e["m"] is not None and _io(e["m"])) > 1]
+        for it in spots[-1:]:
+            it[0] = "loose mlp"
+            roles.update({e["path"]: "mlp" for e in it[2] if e["m"] is not None})
+    # a factor belongs to the + right before or after it
+    def next_to(e, wanted):
+        todo, seen = hangs(e), set()
+        while todo:
+            x = todo.pop()
+            up = maker[x]
+            if up is None or up in seen:
+                continue
+            seen.add(up)
+            if up in wanted:
+                return up
+            up = flow["events"][up]
+            if up["m"] is None and re.fullmatch(_MOVES, _bare(up["name"])):
+                todo += hangs(up)
+    pluses = {e["i"]: it for it in items if it[0] == "+" for e in it[2]}
+    factors = {e["i"]: it for it in items if it[0] == "scale" for e in it[2]}
+    for i, it in pluses.items():
+        near = next_to(flow["events"][i], factors)
+        if near is not None:
+            it[1] = "scaled"
+            factors[near][1] = "used"
+    for i, it in factors.items():
+        near = next_to(flow["events"][i], pluses)
+        if near is not None:
+            pluses[near][1], it[1] = "scaled", "used"
+    items = [it for it in items if it[:2] != ["scale", "used"]]
 
-    def same(a, b, a_raw, b_raw, sure):
-        """The same result? When the numbers cannot tell (all zero, or NaN), ask if it is the same memory."""
-        return _is(a, b) and (sure or _same_memory(a_raw, b_raw))
+    # 2. who reads whom
+    at = {e["i"]: n for n, it in enumerate(items) for e in it[2]}
 
-    r, r_raw = ends[0], ends[2]
-    pending, outs, adds, parallel, scaled = None, [], set(), False, False
-    raws, pending_raw = [], None
-    for i, (role, name, m, x, y, x_raw, y_raw) in enumerate(seq):
-        if pending is not None and x is not None and r is not None and x.shape == r.shape == pending.shape:
-            real = _finite(x) and _finite(pending)
-            sure = real and bool(pending.any())
-            if _is(x, pending) and _same_memory(x_raw, pending_raw):
-                pass                    # handed straight on, nothing was added
-            elif same(x, r, x_raw, r_raw, sure) or any(same(x, o, x_raw, w, sure) for o, w in zip(outs[:-1], raws)):
-                parallel = True
-            elif not same(x, pending, x_raw, pending_raw, real):
-                adds.add(i)
-                scaled = scaled or real and abs(_factor(x, r, pending) - 1) > 0.1
-                r, r_raw = x, x_raw
-        if y is not None:
-            pending, pending_raw = y, y_raw
-        outs.append(y)
-        raws.append(y_raw)
-    built_in = {i for i, e in enumerate(seq) if e[1] in parts and parts[e[1]]["plus"]}
-    end_add = not built_in and pending is not None and not (_is(ends[1], pending) and _finite(pending))
+    def sources(n):
+        """The rows that feed row n; -1 is the block's own input."""
+        found, seen, todo = set(), set(), [x for e in items[n][2] for x in hangs(e)]
+        while todo:
+            x = todo.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            e = maker[x]
+            if e is None:
+                found.add(-1)
+            elif e in at:
+                if at[e] != n:
+                    found.add(at[e])
+            else:
+                todo += hangs(flow["events"][e])
+        return found
+    feeds = [sources(n) for n in range(len(items))]
 
-    where = {role: next((i for i, e in enumerate(seq) if e[0] == role), None) for role in ("attn", "mlp")}
-    a, b = where["attn"], where["mlp"]
-    plus = lambda t: {"op": "+", "sub": t, "kind": "+", "out": _shape(ends[1].shape)}
-    word = "add both to token" if parallel else "add to token, scaled" if scaled else "add to token"
+    def above(n):
+        got, todo = set(), [n]
+        while todo:
+            for k in feeds[todo.pop()] - got:
+                got.add(k)
+                if k >= 0:
+                    todo.append(k)
+        return got
+    kinds = [it[0] for it in items]
+    a = next((n for n, k in enumerate(kinds) if k == "attn"), None)
+    b = next((n for n, k in enumerate(kinds) if k in ("mlp", "loose mlp")), None)
+    parallel = a is not None and b is not None and a not in above(b) and b not in above(a)
+    size = _shape(shapes[flow["end"]])
+    plus = lambda name="": {"op": "+", "kind": "+", "out": size,
+                            "sub": "add both to token" if parallel else "add to token, scaled" if name == "scaled" else "add to token"}
+
+    def called(n):
+        if n < 0:
+            return "the block's input"
+        kind, name, ev = items[n]
+        if kind == "+":
+            k = next((k for k in range(n - 1, -1, -1) if items[k][0] != "+"), None)
+            return "the + after " + called(k) if k is not None else "the first +"
+        if kind in ("math", "scale"):
+            return "the arithmetic" if n == 0 else "the arithmetic after " + called(n - 1)
+        if kind == "part" and name not in parts and "." in name and not any(x["path"] == name for x in ev):
+            return ": ".join(name.rsplit(".", 1))
+        return _last(name) if kind != "loose mlp" else _last(ev[0]["path"] or name)
+
+    # 3. the rows
     rows, facts = [], {}
-    for i, e in enumerate(seq):
-        done = {x["k"] for x in rows}
-        if i in adds:
-            rows.append({"k": "add2" if "mlp" in done and "attn" in done else "add1", "d": plus(word)})
-            done = {x["k"] for x in rows}
-        if e[0] == "norm":
-            if b is not None and i > b:
-                key = "n5" if "add2" in done else "n4"
-            elif a is not None and i > a:
-                key = "n3" if "add1" in done or parallel or i + 1 == b and not adds else "n2"
+    done = lambda: {x["k"] for x in rows}
+    add_key = lambda: "add2" if {"mlp", "attn"} <= done() else "add1"
+    for n, (kind, name, ev) in enumerate(items):
+        e = ev[0]
+        out = {"out": _shape(shapes[ev[-1]["outs"][0]])}
+        if kind == "+":
+            if not (rows and rows[-1].get("built_in")):
+                rows.append({"k": add_key(), "d": plus(name)})
+        elif kind == "norm":
+            if b is not None and n > b:
+                key = "n5" if "add2" in done() else "n4"
+            elif a is not None and n > a:
+                key = "n3" if "add1" in done() or parallel or n + 1 == b and "+" not in kinds else "n2"
             else:
                 key = "n1"
-            rows.append({"k": key, "d": _box(_norm_name(e[2]), _norm_name(e[2]), e[1], [(f"{path}.{e[1]}", e[2])]) | {"out": _shape(e[4].shape)}})
-            continue
-        if e[1] is None:
-            act = next((_act_name(type(m).__name__) for _, m in e[2] if _is_act(m)), None)
-            extra = any(x[0] == "mlp" and x[1] is not None for x in seq)        # the block has a real MLP, so these are something else
-            second = extra and any("per_layer" in p for p, _ in e[2])
-            title = "Per-layer input" if second else "Extra layers" if extra else f"MLP with {act}" if act else "MLP"
-            part = {"rows": _generic(path, e[2], title), "plus": False}
-            if second:
-                part["rows"][0]["d"]["sub"] = "mixes in this block's own token vector"
-            lin = [m for _, m in e[2] if _io(m)]
-            if act and len(lin) == 2 and len(e[2]) == 3 and not extra:     # the plain up, bend, down pattern
-                for row, key, kind in zip(part["rows"][1:], ("in", "act", "out"), ("plain", "plain", "down")):
-                    row["k"], row["d"]["kind"] = key, kind
-            if not extra:
+            rows.append({"k": key, "d": _box(_norm_name(e["m"]), _norm_name(e["m"]), name, [(f"{path}.{name}", e["m"])]) | out})
+        elif kind in ("attn", "mlp", "loose mlp"):
+            role = kind.split()[-1]
+            if kind == "loose mlp":
+                calls = [(f"{path}.{x['path']}", x["m"]) if x["m"] is not None else (f"{path}: {x['name']}", x["name"]) for x in ev]
+                calls = [c for c in calls if not isinstance(c[1], str) or re.search(ACTS, c[1])]
+                act = next((_act_name(m if isinstance(m, str) else type(m).__name__) for _, m in calls if isinstance(m, str) or _is_act(m)), None)
+                part = {"rows": _generic(path, calls, f"MLP with {act}" if act else "MLP"), "plus": False}
+                lin = [m for _, m in calls if _io(m)]
+                if act and len(lin) == 2 and len(calls) == 3:       # the plain up, bend, down pattern
+                    for row, key, look in zip(part["rows"][1:], ("in", "act", "out"), ("plain", "plain", "down")):
+                        row["k"], row["d"]["kind"] = key, look
                 part["width"] = _io(lin[0])[1] if lin else None
-        else:
-            part = parts.get(e[1]) or {"rows": _generic(path, [(f"{path}.{e[1]}", e[2])], e[1]), "plus": False}
-        if e[3] is not None and part["rows"]:
-            width = e[3].shape[-1]
-            box = _box("input", "Input", f"tokens × {_n(width)}") | {"out": _shape(e[3].shape)}
-            box["note"] = f"Each token comes in as {_n(width)} numbers."
-            part["rows"].insert(1, {"k": "input", "d": box})
-        if e[0] == "mlp" and parallel:
-            part["rows"][0]["d"]["sub"] = "reads the same input as attention"
-        facts.update({k: v for k, v in part.items() if k not in ("rows", "plus")})
-        rows.append({"k": e[0], "rows": part["rows"]} | ({"extra": True} if e[1] is None and extra else {}))
-        if i in built_in:
-            rows.append({"k": "add1" if e[0] == "attn" else "add2", "d": plus(word)})
-    if end_add:
-        rows.append({"k": "add2", "d": plus(word)})
-    return rows, facts
+            else:
+                p = parts[name]
+                part = p[role] or {"rows": p["list"], "plus": False}
+                if p[role]:
+                    drawn = [i["path"] for r in part["rows"] for d in [r["d"], *(r["d"].get("pair") or [])] if d for i in d.get("info", ())]
+                    missed = [x for x, m in p["ran"] if _count(m) and not any(x == y or x.startswith(y + ".") for y in drawn)
+                              and not (role == "mlp" and p["moe"])]
+                    if missed:
+                        doubts.append(f"{', '.join(_last(x) for x in missed)} inside {name} is not drawn")
+                    if part.get("proof") is False:
+                        doubts.append(f"working out {name} again from its Q, K and V gives another result, so it does more than is drawn")
+                elif role == "attn" and not p["soft"]:
+                    remarks.append(f"{type(p['m']).__name__} mixes the tokens without attention scores. Its layers are listed in the order they ran")
+                else:
+                    doubts.append(f"{type(p['m']).__name__} is built in a way that layersmith does not know, so its layers are only listed")
+            x = next((k for k in hangs(e)), None)
+            if x is not None and part["rows"]:
+                width = shapes[x][-1]
+                box = _box("input", "Input", f"tokens × {_n(width)}") | {"out": _shape(shapes[x])}
+                box["note"] = f"Each token comes in as {_n(width)} numbers."
+                part["rows"].insert(1, {"k": "input", "d": box})
+            if role == "mlp" and parallel:
+                part["rows"][0]["d"]["sub"] = "reads the same input as attention"
+            facts.update({k: v for k, v in part.items() if k not in ("rows", "plus")})
+            rows.append({"k": role, "rows": part["rows"]})
+            if part["plus"]:
+                rows.append({"k": add_key(), "d": plus(), "built_in": True})
+        else:                       # nothing it knows: shown as it is, with where it reads from
+            mods = [(f"{path}.{x['path']}", x["m"]) for x in ev if x["m"] is not None]
+            steps = parts[name]["steps"] if name in parts else _steps(ev, tags, shapes)
+            title = {"math": "Arithmetic", "scale": "Scale"}.get(kind) or (
+                "Per-layer input" if kind == "loose" and any("per_layer" in x["path"] for x in ev if x["m"] is not None) else
+                " → ".join(dict.fromkeys(_last(x["path"]) for x in ev if x["m"] is not None)) or _act_name(name) if kind == "loose" else
+                _last(name) if name in parts or "." not in name else ": ".join(name.rsplit(".", 1)))
+            before = [k for k in sorted(feeds[n]) if k != n - 1]
+            text = steps + ("\nreads " + " and ".join(dict.fromkeys(called(k) for k in before[:3])) if before and n else "")
+            box = _box("part:" + title, title, text.strip(), mods or [])
+            box["info"] = box["info"] or _ran(path, ev)
+            goes = [k for k in range(n + 1, len(items)) if n in feeds[k]]
+            if goes and goes != [n + 1]:
+                box["note"] = "Its result goes to " + " and ".join(dict.fromkeys(called(k) for k in goes[:3])) + "."
+            rows.append({"k": "part:" + title, "d": box | out})
+    for r in rows:
+        r.pop("built_in", None)
+    # 4. nothing may be left out
+    if -1 not in set().union(*feeds):
+        doubts.append("its output does not lead back to its input")
+    used = set(flow["used"])
+    for e in flow["chain"]:
+        if e["m"] is not None:
+            used |= {id(p) for p in e["m"].parameters()}
+    left = sorted({n.rpartition(".")[0] or n for n, p in block.named_parameters() if id(p) not in used})
+    asleep = sorted({n.split(".")[0] for n in left if not any(x["m"] is not None and (x["path"] + ".").startswith(n.split(".")[0] + ".") for x in flow["events"])
+                     and n not in block._parameters})
+    left = [n for n in left if n.split(".")[0] not in asleep]
+    if asleep:
+        remarks.append(f"{', '.join(asleep)} did not run for plain text, so it is not drawn")
+    if left:
+        doubts.append(f"{', '.join(left[:4])} did nothing for the result on 4 tokens, so it is not drawn")
+    return rows, facts, {n: r for n, r in roles.items() if r}, doubts, remarks
+
+
+def _top(model, name):
+    """The part of the whole model that a weight belongs to, e.g. model.vision_tower."""
+    way, m = [], model
+    for step in name.split(".")[:-1]:
+        way.append(step)
+        m = getattr(m, step)
+        if len(way) > 1 or not list(m.children()):
+            break
+    return ".".join(way) or name
+
+
+def _verdict(model, blocks, info, doubts, remarks, times, keeps, sees, lost):
+    """Did the drawing pass its checks? Every check compares it with what the model really did."""
+    notes, asides = {}, {}
+    for lists, into in ((doubts, notes), (remarks, asides)):
+        for i, some in enumerate(lists):
+            for d in dict.fromkeys(some):
+                into.setdefault(d, []).append(i)
+    n, every = len(blocks), lambda idx: "Every block" if len(idx) == len(blocks) > 1 else f"Block{'s' * (len(idx) > 1)} {_span(idx)}"
+    wrong = [f"{every(idx)}: {d}." for d, idx in notes.items()]
+    odd = [i for i, k in enumerate(times) if k != 1]
+    if odd:
+        wrong.append(f"{every(odd)}: ran {times[odd[0]]} times for one text. The drawing shows one run.")
+    proven = [i for i, x in enumerate(info) if x.get("proof")]
+    said = []
+    if not notes:
+        said.append("Every step from the input to the output of each block is drawn, and every weight in it is accounted for.")
+    if proven:
+        said.append(f"The attention was worked out again from the Q, K and V in the drawing, and gave the model's own result ({len(proven)} of {n} blocks).")
+    kept = _kept(model, n)
+    if kept and not any(x.get("attn") == "MLA" for x in info):
+        differ = [i for i in range(n) if kept[i] is not None and kept[i] != keeps[i]]
+        unseen = [i for i in differ if not info[i].get("heads")]
+        if unseen:
+            wrong.append(f"{every(unseen)}: the model stores K and V here, but layersmith could not tell how its attention works.")
+        elif differ:
+            wrong.append(f"{every(differ)}: the model stores {_n(kept[differ[0]])} K and V numbers per token, the drawing says {_n(keeps[differ[0]])}.")
+        elif any(keeps):
+            said.append("The sizes of K and V are those the model stores.")
+    said += [f"{every(idx)}: {d}." for d, idx in asides.items()]
+    if any(sees):
+        said.append("How far back a block sees comes from the model's settings. It cannot be measured with 4 tokens.")
+    if lost:
+        said.append("Not used for text, so not drawn: " + ", ".join(lost[:4]) + (", …" if len(lost) > 4 else "") + ".")
+    return {"ok": not wrong, "wrong": wrong, "said": said}
+
+
+def _kept(model, n):
+    """K and V numbers per token that the model stores for every block, None where it stores none, or None if it does not say."""
+    try:
+        table = model.get_input_embeddings().weight
+        ids = torch.tensor([[11, 25]], device=table.device) % table.shape[0]
+        mode = [m for m in model.modules() if m.training]
+        model.eval()
+        try:
+            with torch.no_grad():
+                layers = model(input_ids=ids, use_cache=True).past_key_values.layers
+        finally:
+            for m in mode:
+                m.training = True
+        out = [None] * n
+        for i, l in enumerate(layers[:n]):
+            k, v = getattr(l, "keys", None), getattr(l, "values", None)
+            if torch.is_tensor(k) and k.dim() == 4 and k.numel():
+                out[i] = k.shape[1] * k.shape[3] + v.shape[1] * v.shape[3]
+        return out
+    except Exception:
+        return None
 
 
 def _span(idx):
@@ -861,17 +1246,16 @@ def _scan(params, tick=lambda share: None):
     return seen, zeros, broken
 
 
-def _weigh(blocks, ends, cfg, tick):
+def _weigh(blocks, ends, roles, cfg, tick):
     """Numbers for every block: its weights, how many are zero, their usual size, and how far it moves a token."""
     n, top, _ = _experts(cfg)
     real = lambda x: x if x is not None and math.isfinite(x) else None
     out = []
     for i, b in enumerate(blocks):
         got = {"attn": 0, "mlp": 0, "other": 0}
-        for name, m in _parts(b):
-            role = _role(name, m)
-            got[role if role in got else "other"] += _count(m)
-        got["other"] += _count(b) - got["attn"] - got["mlp"] - got["other"]
+        for name, role in roles[i].items():
+            got[role] += _count(b.get_submodule(name))
+        got["other"] = _count(b) - got["attn"] - got["mlp"]
         active = 0
         for path, p in b.named_parameters():
             if p.dim() < 2:
@@ -933,30 +1317,32 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     n = len(blocks)
     with tqdm(total=3 * n, desc=name, disable=not progress,
               bar_format="{desc}: {percentage:3.0f}%|{bar}| {elapsed}{postfix}") as bar:
-        read = 0
+        past = 0
 
         def step(k=1):
-            nonlocal read
-            read += k
+            nonlocal past
+            past += k
             bar.update(k)
             if _tell:
-                _tell("read", min(read, 3 * n), 3 * n)
+                _tell("read", min(past, 3 * n), 3 * n)
         if _tell:
             _tell("read", 0, 3 * n)
         bar.set_postfix_str("running on 4 tokens")
         traced = _trace(model, blocks_name, blocks, cfg, step)
         if traced[-1] is None:
             bar.set_postfix_str("checking the weights")
-            stats = _weigh(blocks, traced[2], cfg, step)
+            read, drawn, roles = [_block(f"{blocks_name}.{i}", b, traced[1][i]) for i, b in enumerate(blocks)], [], []
+            roles = [r[2] for r in read]
+            stats = _weigh(blocks, traced[2], roles, cfg, step)
             seen, zeros, broken = _scan(model.parameters(), lambda share: step(share * n))
             bar.update(bar.total - bar.n)       # the shares may add up to a hair less
             bar.set_postfix_str("done")
-    outside, inside, ends, parts, error = traced
+    outside, _, ends, times, error = traced
     if error is not None:
         raise RuntimeError(f"{name} could not run on 4 test tokens, so there is no real order to draw. "
                            f"The model's own error: {type(error).__name__}: {error}") from error
 
-    pre, post, vocab, tied = [], [], None, False
+    pre, post, vocab, tied, seen_outside = [], [], None, False, set()
     emb, head = model.get_input_embeddings(), model.get_output_embeddings()
     now, table, ends_params = pre, False, 0
     for path, m, shape in outside:
@@ -987,17 +1373,22 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             k, d = "norm", _box(_norm_name(m), _norm_name(m), _last(path), [(path, m)])
         elif _io(m):
             k, d = "proj", _box("proj", _last(path), _arrow(m), [(path, m)])
+        elif _count(m) and not re.search(r"rotary", type(m).__name__.lower()):
+            k, d = "part:" + _last(path), _box("part:" + _last(path), _last(path), type(m).__name__, [(path, m)])
         if k:
             now.append({"k": k, "d": d | out})
+            seen_outside.update(id(p) for p in m.parameters())
     vocab = vocab or getattr(cfg, "vocab_size", None)
     has_head = head is not None or any(x["k"] == "proj" and x["d"]["out"].endswith(f"× {_n(vocab or 0)}") for x in post)
     if has_head:
         post.append({"k": "logits", "d": _box("logits", "Logits", f"{_n(vocab)} per token" if vocab else "") | {"out": f"4 × {_n(vocab)}" if vocab else ""}})
 
+    ran = {id(p) for p in blocks.parameters()} | seen_outside
+    lost = sorted({_top(model, n) for n, p in model.named_parameters() if id(p) not in ran})
     groups, info, drawn = {}, [], []
     for i, b in enumerate(blocks):
         path = f"{blocks_name}.{i}"
-        rows, got = _block(path, inside[i], ends[i], {n: p for (j, n), p in parts.items() if j == i})
+        rows, got = read[i][:2]
         got["norms"] = sum(1 for r in rows if r["k"].startswith("n"))
         got["norm"] = next((r["d"]["title"] for r in rows if r["k"].startswith("n")), None)
         for r in rows:
@@ -1022,7 +1413,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
                 label = r["rows"][0]["d"]
                 label["sub"] = f"sees the last {_n(near)} tokens" if near else "sees all earlier tokens"
                 label["kind"] += ", window" if near else ""
-        key = json.dumps(rows, sort_keys=True).replace(f'"{path}.', '"#.') + str(_signature(b))
+        key = json.dumps(rows, sort_keys=True).replace(f'"{path}.', '"#.').replace(f'"{path}"', '"#"').replace(f'"{path}: ', '"#: ') + str(_signature(b))
         groups.setdefault(key, {"idx": [], "rows": rows})["idx"].append(i)
     groups = [{"idx": g["idx"], "span": _span(g["idx"]), "rows": g["rows"]} for g in groups.values()]
 
@@ -1038,10 +1429,9 @@ def inspect_model(model, name=None, progress=False, _tell=None):
         return [label, text, None if isinstance(vals[0], str) else sum(vals) / len(vals)]
 
     again = sum(1 for x in info if x.get("reuse") is not None)
-    skipped = sorted({_last(n) for b in blocks for n, m in _parts(b) if _role(n, m) is None and _count(m)})
     hidden = _cfg(cfg, "hidden_size", "n_embd", "d_model")
     total = model.num_parameters() if hasattr(model, "num_parameters") else _count(model)
-    part = lambda role: sum(_count(m) for b in blocks for n, m in _parts(b) if _role(n, m) == role)
+    part = lambda role: sum(_count(b.get_submodule(n)) for b, r in zip(blocks, roles) for n, x in r.items() if x == role)
     attn_p, mlp_p = part("attn"), part("mlp")
     pos = [x.get("pos") for x in info]
     place = ", ".join(k if pos.count(k) == len(pos) else f"{k} in {pos.count(k)} of {len(pos)} blocks"
@@ -1065,6 +1455,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     cached = sum(1 for k in keeps if k)
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
     cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
+    check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, lost)
     active = [b.pop("active") for b in stats]
     used = head_work = None
     if all(a is not None for a in active):
@@ -1086,7 +1477,7 @@ def inspect_model(model, name=None, progress=False, _tell=None):
             each("MLP", lambda x: x.get("mlp")),
             each("Gate and up layers", lambda x: x.get("gate")),
             ["Attention reach", reach, None],
-            ["Parts not drawn", ", ".join(skipped) or "none", None],
+            ["Drawing", "checked" if check["ok"] else "partly read", None],
             ["lm_head", "same weights as embedding" if tied else "its own weights" if has_head else "none", None]],
         "Sizes": [
             num("Parameters", total, _big(total)),
@@ -1115,5 +1506,5 @@ def inspect_model(model, name=None, progress=False, _tell=None):
     memory = {"weights": total, "longest": longest,      # K and V numbers kept per token, and the window if there is one
               "kv": [[k, window if s else None] for k, s in zip(keeps, slides)]}
     share = [ends_params, attn_p, mlp_p, max(total - ends_params - attn_p - mlp_p, 0)]
-    return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "skipped": skipped,
+    return {"name": name, "cls": type(model).__name__, "pre": pre, "post": post, "groups": groups, "n": len(blocks), "path": blocks_name, "check": check,
             "facts": facts, "blocks": stats, "memory": memory, "share": share, "shareText": [_big(v) for v in share], **repo}

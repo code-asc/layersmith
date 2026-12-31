@@ -240,7 +240,8 @@ Install it and click **Add model** again. With `transformers` 5 you do not have 
 ![The progress of a model that is being downloaded](docs/loading.png)
 
 Models that layersmith cannot open are listed below the others when there is room, with the reason: GGUF and MLX files, 4-bit, 8-bit and
-other packed versions, add-ons (LoRA), models that neither write text nor turn it into embeddings, and kinds that your version of `transformers` does not know.
+other packed versions, add-ons (LoRA), models that neither write text nor turn it into embeddings, embedding models that need
+code of their own, and kinds that your version of `transformers` does not know.
 
 ### Remove a model
 

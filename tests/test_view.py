@@ -494,6 +494,13 @@ def test_search_finds_embedding_models(site, monkeypatch):
     got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
     assert [m["name"] for m in got["found"]] == ["a/minilm", "a/mpnet", "a/qwen", "a/bin"]
     assert {m["name"] for m in got["other"]} == {"b/sound", "b/onnx", "b/fill"}
+    why = {m["name"]: m["why"] for m in got["other"]}
+    assert "does not know" not in why["b/sound"]        # transformers knows it, but it is not for text
+    own = hub_model("b/own", type="bert", task="feature-extraction", F32=10)
+    own.config.update(architectures=["JinaBertForMaskedLM"], auto_map={"AutoModel": "x"})
+    listed[:] = [hub_model("a/both", ["gguf"], type="bert", task="feature-extraction", F32=10), own]
+    got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
+    assert [m["name"] for m in got["found"]] == ["a/both"] and "code of its own" in got["other"][0]["why"]
 
 
 def test_search_without_internet(site, monkeypatch):
@@ -574,7 +581,8 @@ def test_picture_models_are_opened_by_name(tmp_path):
 
 
 @pytest.mark.parametrize("kind, cls, marked", [("Bert", "BertModel", True), ("Bert", "BertModel", False), ("MPNet", "MPNetForMaskedLM", False),
-                                               ("XLMRoberta", "XLMRobertaModel", False), ("DistilBert", "DistilBertModel", False), ("Qwen3", "Qwen3Model", True)])
+                                               ("XLMRoberta", "XLMRobertaModel", False), ("DistilBert", "DistilBertModel", False), ("Qwen3", "Qwen3Model", True), ("Qwen3", "Qwen3Model", False),
+                                               ("Bert", "BertForSequenceClassification", False), ("XLMRoberta", "XLMRobertaForSequenceClassification", False)])
 def test_embedding_models_are_opened_without_logits(tmp_path, kind, cls, marked):
     config = getattr(tf, kind + "Config")(**({**BASE, "dim": 64, "hidden_dim": 128, "n_layers": 3, "n_heads": 4} if kind == "DistilBert" else
                                              {**BASE, "num_key_value_heads": 2, "head_dim": 16} if kind == "Qwen3" else BASE))
@@ -590,6 +598,36 @@ def test_embedding_models_are_opened_without_logits(tmp_path, kind, cls, marked)
 def test_a_model_that_writes_keeps_its_logits(tmp_path, cls):
     getattr(tf, cls)(tf.BloomConfig(vocab_size=500, hidden_size=64, n_layer=2, n_head=4)).save_pretrained(tmp_path / "m")
     assert "Logits" in json.dumps(inspect_model(str(tmp_path / "m")))
+
+
+@pytest.mark.parametrize("cls", ["BertModel", "BertForMaskedLM"])
+def test_files_that_do_not_fit_are_not_drawn(tmp_path, cls):
+    from safetensors.torch import load_file, save_file
+    getattr(tf, cls)(tf.BertConfig(**BASE)).save_pretrained(tmp_path / "m")
+    file = tmp_path / "m" / "model.safetensors"
+    save_file({k.replace("intermediate.dense", "mlp.gated"): v for k, v in load_file(file).items()}, file, metadata={"format": "pt"})
+    with pytest.raises(ValueError, match="weights of its blocks are missing"):
+        inspect_model(str(tmp_path / "m"))
+
+
+@pytest.mark.parametrize("kind", ["Bert", "Roberta", "MPNet", "Electra"])
+def test_the_mlp_of_bert_is_put_together(kind):
+    m = getattr(tf, kind + "Model")(getattr(tf, kind + "Config")(**BASE))
+    d = inspect_model(m, "x")
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert outline(d) == ["attn", "mlp", "add2", "n5"]
+    assert fact(d, "Sizes", "MLP inner size")[0] == "128" and fact(d, "How it is built", "Norms per block")[0] == "2"
+    assert d["blocks"][0]["mlp"] == 2 * 64 * 128 + 64 + 128
+    assert fact(d, "Memory", "KV cache for 1,000 tokens, 16-bit")[0] == "none, it reads all tokens at once"
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.parametrize("make", [lambda: tf.BertModel(tf.BertConfig(**BASE)), llama, lambda: build(tf.GPT2Config(vocab_size=500, n_embd=64, n_layer=2, n_head=4))])
+def test_the_check_works_on_an_apple_gpu(make):
+    m = make()
+    cpu, gpu = inspect_model(m, "x"), inspect_model(m.to("mps"), "x")
+    assert gpu["check"]["ok"], gpu["check"]["wrong"]
+    assert gpu["check"]["said"] == cpu["check"]["said"] and gpu["facts"]["How it is built"] == cpu["facts"]["How it is built"]
 
 
 def test_the_segment_table_is_not_called_a_position_table():

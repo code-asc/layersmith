@@ -36,8 +36,12 @@ def _embeds(name, config):
     if kind in encoders and kind not in _kinds()[0]:
         return True
     plain = auto.MODEL_MAPPING_NAMES.get(kind)
-    # only for encoders: Bloom writes text, but its files name the plain class too
-    if kind in encoders and set(config.architectures or []) & set([plain] if isinstance(plain, str) else plain or []):
+    classes = config.architectures or []
+    # an encoder that was trained further, to rank or to sort texts, has no layer for the next token either
+    if kind in encoders and classes and not any(re.search(r"CausalLM|LMHead|MaskedLM|PreTraining|ConditionalGeneration", c) for c in classes):
+        return True
+    # the files of Bloom name the plain class too, but it writes text: its last layer shares the weights of the embedding
+    if set(classes) & set([plain] if isinstance(plain, str) else plain or []) and not getattr(config, "tie_word_embeddings", True):
         return True
     # sentence-transformers puts this file in every model it saves
     return cached_file(name, "modules.json", _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False) is not None
@@ -104,6 +108,16 @@ def _look_again(make):
                           " Then add the model again.") from e
     except Exception as e:
         raise ImportError(f"{first} If you have just installed it, restart Python or the notebook kernel.") from e
+
+
+def _open(name):
+    """Load the model, but not one whose files do not fit: transformers fills what is missing with random numbers."""
+    model, report = _class_for(name).from_pretrained(name, dtype="auto", output_loading_info=True)
+    missing = sorted(k for k in report["missing_keys"] if re.search(r"\.\d+\.", k))      # a last layer may be new, a block may not
+    if missing:
+        raise ValueError(f"The files of {name} do not fit {type(model).__name__}: {len(missing)} weights of its blocks are missing, such as "
+                         f"{missing[0]}. It probably needs its own code, which layersmith does not run. Load it yourself and pass the model.")
+    return model
 
 
 def _need(name):
@@ -299,10 +313,10 @@ def _opening(tell):
 def _download(name, tell=None):
     try:
         if tell is None:
-            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
+            return _look_again(lambda: _open(name))
         _fetch(name, tell)
         with _opening(tell):
-            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
+            return _look_again(lambda: _open(name))
     except OSError as e:
         if re.search(r"gated|private repo|\b40[13]\b|restricted", str(e), re.I):
             raise OSError(f"{name} could not be opened. Check the spelling. If the model is gated or private, ask for access on "

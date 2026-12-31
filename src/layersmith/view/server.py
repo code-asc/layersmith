@@ -47,9 +47,10 @@ def _memory():
 
 def _why_not(m, known, embeds=frozenset()):
     """Why a model from the search cannot be opened here, or None if it can. `embeds` are the kinds that can be an embedding model."""
+    import transformers
     tags, kind, task = set(m.tags or []), (m.config or {}).get("model_type"), m.pipeline_tag
     kinds = dict(m.safetensors.parameters) if m.safetensors else {}
-    if "gguf" in tags:
+    if "gguf" in tags and not kinds:
         return "GGUF file for llama.cpp. Look for the original model."
     if "mlx" in tags:
         return "Version for Apple MLX. Look for the original model."
@@ -59,9 +60,14 @@ def _why_not(m, known, embeds=frozenset()):
         return "An add-on (LoRA) for another model, not a whole model."
     if task not in _WRITES | _EMBEDS:
         return f"Made for {task.replace('-', ' ')}, not for writing or comparing text."
+    embedding = task in _EMBEDS
+    if embedding and (m.config or {}).get("auto_map") and not any(hasattr(transformers, c) for c in m.config.get("architectures") or []):
+        return "Needs code of its own, which layersmith does not run."
     if tags & _PACKED or sum(n for k, n in kinds.items() if k not in _FLOATS) > 0.1 * sum(kinds.values()):
         return "Its weights are packed into fewer bits. Look for a 16-bit version."
-    if kind not in (embeds if task in _EMBEDS else known):
+    if embedding and kind in transformers.CONFIG_MAPPING and kind not in known | embeds:
+        return f"Does not read text in a way that layersmith can draw ({kind})."
+    if kind not in (known | embeds if embedding else known):
         return (f"Your version of transformers does not know this kind of model ({kind})." if kind else
                 "Has no settings file that transformers can read.")
     return None

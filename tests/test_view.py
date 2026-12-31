@@ -619,6 +619,43 @@ def test_the_mlp_of_bert_is_put_together(kind):
     assert fact(d, "Sizes", "MLP inner size")[0] == "128" and fact(d, "How it is built", "Norms per block")[0] == "2"
     assert d["blocks"][0]["mlp"] == 2 * 64 * 128 + 64 + 128
     assert fact(d, "Memory", "KV cache for 1,000 tokens, 16-bit")[0] == "none, it reads all tokens at once"
+    assert all(k == 0 for k, _ in d["memory"]["kv"])        # the Memory view of the page adds these up
+
+
+def test_the_mark_of_sentence_transformers_counts(tmp_path):
+    tf.Qwen3ForCausalLM(tf.Qwen3Config(**BASE, num_key_value_heads=2, head_dim=16)).save_pretrained(tmp_path / "m")
+    assert "Logits" in json.dumps(inspect_model(str(tmp_path / "m")))
+    (tmp_path / "m" / "modules.json").write_text("[]")
+    assert "Logits" not in json.dumps(inspect_model(str(tmp_path / "m")))
+
+
+def test_a_model_without_a_cache_option(monkeypatch):
+    m = tf.BertModel(tf.BertConfig(**BASE)).eval()
+    real = m.forward
+    m.forward = lambda input_ids: real(input_ids=input_ids)
+    assert inspect_model(m, "x")["check"]["ok"]
+
+
+def test_blocks_that_are_not_called_as_a_whole():
+    d = inspect_model(tf.SqueezeBertModel(tf.SqueezeBertConfig(**BASE, embedding_size=64)), "x")
+    assert len(d["blocks"]) == 3 and not d["check"]["ok"]
+
+
+@pytest.mark.parametrize("kind", ["bert", "llama"])
+def test_lora_does_not_change_the_size_of_the_mlp(kind):
+    class Lora(torch.nn.Module):
+        def __init__(self, base):
+            super().__init__()
+            self.base, self.a, self.b = base, torch.nn.Linear(base.in_features, 4, bias=False), torch.nn.Linear(4, base.out_features, bias=False)
+
+        def forward(self, x):
+            return self.base(x) + self.b(self.a(x))
+    m = tf.BertModel(tf.BertConfig(**BASE)) if kind == "bert" else llama()
+    for block in m.encoder.layer if kind == "bert" else m.model.layers:
+        for part, name in ([(block.intermediate, "dense"), (block.output, "dense")] if kind == "bert" else [(block.mlp, x) for x in ("gate_proj", "up_proj", "down_proj")]):
+            setattr(part, name, Lora(getattr(part, name)))
+    d = inspect_model(m, "x")
+    assert d["check"]["ok"] and fact(d, "Sizes", "MLP inner size")[0] == "128"
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")

@@ -1030,6 +1030,14 @@ def _read_moe(path, calls, cfg):
     return {"rows": rows, "plus": False, "width": size}
 
 
+def _inner_size(events, shapes):
+    """How wide the MLP is where it bends. The layers around it can be small ones that were added, as in LoRA. None if it is split in two."""
+    if any(e["name"].strip("_") in ("chunk", "split", "tensor_split") for e in events if e["m"] is None):
+        return None
+    acts = [e for e in events if (_is_act(e["m"]) if e["m"] is not None else re.search(ACTS, _bare(e["name"])))]
+    return shapes[acts[-1]["outs"][0]][-1] if acts else None
+
+
 def _read_mlp(w, path, mlp, result):
     chain = [e for e in w.before(result)]
     lin = [e for e in chain if e["m"] is not None and _io(e["m"])]
@@ -1042,7 +1050,7 @@ def _read_mlp(w, path, mlp, result):
     muls = [e for e in chain if e["m"] is None and e["name"].strip("_") in ("mul", "multiply", "imul", "rmul")
             and len(e["ins"]) == 2 and all(big(i) for i in e["ins"])]
     act = _act_name(acts[0]["name"]) if acts else None
-    width = _io(down["m"])[0]
+    width = _inner_size(chain, w.shapes) or _io(down["m"])[0]
     mod = lambda e: [(e["path"], e["m"])] if e["m"] is not None else []
     size = lambda e: {"out": _shape(w.shapes[e["outs"][0]])}
     rows, plus = [], False
@@ -1572,6 +1580,7 @@ def _block(path, block, flow):
                     for row, key, look in zip(part["rows"][1:], ("in", "act", "out"), ("plain", "plain", "down")):
                         row["k"], row["d"]["kind"] = key, look
                 part["width"] = _io(lin[0])[1] if lin else None
+                part["width"] = _inner_size(ev, shapes) or part["width"]
             else:
                 p = parts[name]
                 part = p[role] or {"rows": p["list"], "plus": False}

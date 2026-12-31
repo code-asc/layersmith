@@ -241,7 +241,7 @@ Install it and click **Add model** again. With `transformers` 5 you do not have 
 
 Models that layersmith cannot open are listed below the others when there is room, with the reason: GGUF and MLX files, 4-bit, 8-bit and
 other packed versions, add-ons (LoRA), models that neither write text nor turn it into embeddings, embedding models that need
-code of their own, and kinds that your version of `transformers` does not know.
+code of their own, models with a part that reads and a part that writes, and kinds that your version of `transformers` does not know.
 
 ### Remove a model
 
@@ -339,7 +339,7 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 ## Good to know
 
 - It is made for models that write text, and for embedding models that turn text into numbers, such as
-  `sentence-transformers/all-MiniLM-L6-v2`, if `transformers` can load them. Embedding models are drawn without logits, because they do
+  `sentence-transformers/all-MiniLM-L6-v2` or `sentence-transformers/sentence-t5-base`, if `transformers` can load them. Embedding models are drawn without logits, because they do
   not predict a next token. For models that also take pictures, such as Ministral 3 or
   LLaVA, it draws the part that writes the text.
 - Models are kept in Hugging Face's own folder, `~/.cache/huggingface/hub`, not in your virtual environment, so all your projects share them.

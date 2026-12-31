@@ -48,6 +48,8 @@ def _memory():
 def _why_not(m, known, embeds=frozenset()):
     """Why a model from the search cannot be opened here, or None if it can. `embeds` are the kinds that can be an embedding model."""
     import transformers
+
+    from .loading import _readers
     tags, kind, task = set(m.tags or []), (m.config or {}).get("model_type"), m.pipeline_tag
     kinds = dict(m.safetensors.parameters) if m.safetensors else {}
     if "gguf" in tags and not kinds:
@@ -65,6 +67,9 @@ def _why_not(m, known, embeds=frozenset()):
         return "Needs code of its own, which layersmith does not run."
     if tags & _PACKED or sum(n for k, n in kinds.items() if k not in _FLOATS) > 0.1 * sum(kinds.values()):
         return "Its weights are packed into fewer bits. Look for a 16-bit version."
+    if kind in _readers() and "sentence-transformers" not in tags and not any(
+            c.endswith("EncoderModel") for c in m.config.get("architectures") or []):
+        return "Has a part that reads and a part that writes. Layersmith does not draw the two together."
     if embedding and kind in transformers.CONFIG_MAPPING and kind not in known | embeds:
         return f"Does not read text in a way that layersmith can draw ({kind})."
     if kind not in (known | embeds if embedding else known):
@@ -77,8 +82,8 @@ def _search(text, token=None):
     """Models on Hugging Face that match, the most downloaded first: those that can be opened, and a few that cannot, with the reason."""
     from huggingface_hub import HfApi
 
-    from .loading import _encoders, _kinds
-    known, embeds, room, found, other = set().union(*_kinds()), _kinds()[0] | _encoders(), _memory(), [], []
+    from .loading import _encoders, _kinds, _readers
+    known, embeds, room, found, other = set().union(*_kinds()), _kinds()[0] | _encoders() | _readers(), _memory(), [], []
     for m in HfApi().list_models(search=text, sort="downloads", limit=100, token=token,
                                  expand=["downloads", "gated", "safetensors", "tags", "config", "pipeline_tag"]):
         why = _why_not(m, known, embeds)

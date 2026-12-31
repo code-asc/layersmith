@@ -94,7 +94,7 @@ def _is_norm(m):
 
 def _norm_name(m):
     c = type(m).__name__.lower()
-    return "RMSNorm" if "rms" in c else "LayerNorm" if "layernorm" in c else type(m).__name__
+    return "RMSNorm" if "rms" in c or "t5layernorm" in c else "LayerNorm" if "layernorm" in c else type(m).__name__
 
 
 def _act_name(raw):
@@ -179,7 +179,10 @@ def _find_blocks(model):
             continue
         if re.search(r"vision|visual|image|audio|speech|expert|connector|perceiver|resampler|projector", name):
             continue
-        if len(list(m[0].children())) < 2:
+        inside = list(m[0].children())
+        if len(inside) == 1 and isinstance(inside[0], nn.ModuleList):       # T5 keeps the parts of a block in a list of their own
+            inside = list(inside[0])
+        if len(inside) < 2:
             continue
         size = _count(m)
         if best is None or size > best[2]:
@@ -387,6 +390,11 @@ def _is_act(m):
     return not list(m.children()) and _count(m) < 9 and bool(re.search(ACTS, type(m).__name__.lower()))
 
 
+def _is_distances(name, m):
+    """A table with a learned number for every distance between two tokens and every head. It is added to the scores."""
+    return isinstance(m, nn.Embedding) and bool(re.search(r"relative_(attention|position)?_?bias", _last(name or "").lower()))
+
+
 class _Watch(TorchFunctionMode):
     """Notes every layer and tensor operation inside one attention or MLP, and which
     result feeds which step. That gives the real order, not a guessed one."""
@@ -394,6 +402,7 @@ class _Watch(TorchFunctionMode):
     def __init__(self, whose=None):
         super().__init__()
         self.on, self.depth, self.pending = False, 0, None
+        self.learned = False    # does the model learn a number for every distance between two tokens, as T5 does?
         self.whose = whose      # for a whole block: finds the part whose code is running
         self.made = {}          # memory of the K and V of every block so far: (block, the tensor, so that it stays alive)
 
@@ -410,7 +419,7 @@ class _Watch(TorchFunctionMode):
         named.update(named.pop("kwargs", {}) or {})
         for i, (key, value) in enumerate(named.items()):
             low = key.lower()
-            tag = ("alibi" if "alibi" in low or low == "position_bias" else "pos" if re.search(r"position|rotary|freqs|cos|sin", low)
+            tag = ("table" if low == "position_bias" and self.learned else "alibi" if "alibi" in low or low == "position_bias" else "pos" if re.search(r"position|rotary|freqs|cos|sin", low)
                    else "mask" if "mask" in low else "residual" if "residual" in low
                    else "x" if i == 0 or re.search(r"hidden|query|^(x|[qkv]|key|value|key_states|value_states)$", low) and "past" not in low else "other")
             for t in _flat(value):
@@ -454,6 +463,8 @@ class _Watch(TorchFunctionMode):
         tags = frozenset().union(*(self.tags[i] for i in ins)) if ins else {"other"}
         if more.get("m") is not None and "rotary" in name.lower():      # it may be handed the tokens, but only makes angles
             tags = frozenset({"pos"})
+        if _is_distances(more.get("path"), more.get("m")):
+            tags = frozenset({"table"})
         i = len(self.events)
         ev = {"i": i, "name": name, "ins": ins, "m": None, "path": None, **more}
         self.events.append(ev)
@@ -609,11 +620,11 @@ def _generic(path, calls, label):
     return [{"k": "label", "d": {"label": label, "kind": label}}] + rows
 
 
-def _measured_root(w, score, soft):
+def _measured_root(w, score, soft, table=0):
     """What Q·K is divided by before the softmax, squared, read from the numbers. None if they do not agree on one."""
     try:
         points = _product(w, score)
-        given = _exact(w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])]).reshape(points.shape)
+        given = _exact(w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])]).reshape(points.shape) - table
         big = (given > -1e3) & (points.abs() > points.abs().max() * 0.05)
         share = (given[big] / points[big])
         middle = share.median()
@@ -637,7 +648,7 @@ def _with_earlier(w, q, root):
     return round(root) if abs(root - round(root)) < 0.02 * root else round(root, 2)
 
 
-def _attention_adds_up(w, core, parts, root, out):
+def _attention_adds_up(w, core, parts, root, out, table=0):
     """Work the attention out again from the Q, K and V that were found. True if the result is what the model got."""
     close = lambda a, b: a.shape == b.shape and bool(torch.isclose(a, b, rtol=2e-2, atol=2e-2 * float(b.abs().max()) + 1e-6).all())
     num = lambda x: _exact(x).nan_to_num()
@@ -659,7 +670,7 @@ def _attention_adds_up(w, core, parts, root, out):
         return None
     given = _exact(w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])])
     points = (_product(w, score) / math.sqrt(root)).reshape(given.shape)
-    gap = given - points
+    gap = given - table - points
     if not bool(((gap.abs() <= 2e-2 * points.abs().max() + 1e-6) | (gap < -1e3)).all()):
         return False
     share = given.softmax(-1).nan_to_num()
@@ -804,14 +815,20 @@ def _read_odd_attention(w, path, attn, result):
     return got
 
 
+def _distance_box(path, m):
+    return _box("distance", "Distance table", f"{_last(path)}, {_n(m.weight.shape[0])} distances × {_n(m.weight.shape[1])} heads", [(path, m)])
+
+
 def _read_attention(w, path, attn, result, nth=0, odd=False):
     """Turn the notes of one attention run into rows."""
-    ev = w.events
+    ev, adds = w.events, 0
     core = next((e for e in ev if "qkv" in e), None)
     if core:
         q, k, v = core["qkv"]
         inner, out_node = [core], core["outs"][0]
         masked, scale, alibi = core["masked"], core["scale"], False
+        table = core["mask"] is not None and "table" in w.tags[w.node(core["mask"])]
+        masked = masked and (not table or bool((core["mask"] < -1e3).any()))        # the table comes in through the mask
         root = round(scale ** -2) if scale else w.shapes[q][-1]
     else:
         softs = [e for e in ev if e["name"].lower() == "softmax" and "x" in w.tags[e["outs"][0]]]
@@ -834,16 +851,19 @@ def _read_attention(w, path, attn, result, nth=0, odd=False):
         inner = [e for e in w.before(weigh["outs"][0]) if e["i"] in after_score]
         out_node = weigh["outs"][0]
         used = frozenset().union(*(w.tags[i] for e in inner for i in e["ins"]))
-        alibi = "alibi" in used
+        alibi, table = "alibi" in used, "table" in used
         masked = "mask" in used or any(e["name"].startswith("masked_fill") or e["name"] == "where" for e in inner)
         scaling = getattr(attn, "scaling", None)
         given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])]
         masked = masked and bool((given < -1e3).any())      # a mask that hides nothing, only there for padding
-        root = _measured_root(w, score, soft) or (
+        if table:               # what the table adds to the scores, so that the rest can be worked out
+            added = {i for e in inner if re.fullmatch(_ADD, _bare(e["name"])) for i in e["ins"] if "table" in w.tags[i] and "x" not in w.tags[i]}
+            adds = sum(_exact(w.keep[i]) for i in added)
+        root = _measured_root(w, score, soft, adds) or (
             round(scaling ** -2) if isinstance(scaling, float) and 0 < scaling <= 1 else w.shapes[q][-1])
 
     try:
-        proof = None if alibi else _attention_adds_up(w, core, None if core else (q, score, soft, weigh, v), root, out_node)
+        proof = None if alibi else _attention_adds_up(w, core, None if core else (q, score, soft, weigh, v), root, out_node, adds)
     except Exception:           # an unusual form of the product: it cannot be worked out again
         proof = None
     extra = _extra_scores(w, path, attn, core, None if core else (score, soft), (q, k, v), proof)
@@ -967,12 +987,15 @@ def _read_attention(w, path, attn, result, nth=0, odd=False):
                     for n, p in [alone.pop(id(w.keep[i])) for i in e["ins"] if id(w.keep[i]) in alone]:
                         extra["info"].append({"path": n, "cls": "weight", "shape": " × ".join(map(_n, p.shape)), "n": _numel(p)})
         rows.append({"k": "extra", "d": extra})
-    score_text = f"QKᵀ ÷ √{root if core else _with_earlier(w, q, root)}" + (" + extra" if extra else "") + (" + ALiBi" if alibi else "") + (", masked" if masked else "")
-    core_box = _box("softmax" + ("+alibi" if alibi else ""), "Attention in each head", f"softmax({score_text}) × V")
+    root = _with_earlier(w, q, root)
+    score_text = "QKᵀ" + (f" ÷ √{root}" if root != 1 else "") + (" + extra" if extra else "") + (" + ALiBi" if alibi else " + distance table" if table else "") + (", masked" if masked else "")
+    core_box = _box("softmax" + ("+alibi" if alibi else "+table" if table else ""), "Attention in each head", f"softmax({score_text}) × V")
     core_box["info"] = _ran(path, inner)
     core_box["out"] = _shape(w.shapes[out_node])
     if kv < heads and "repeat" not in picked:
         core_box["note"] = f"The {kv} K, V heads are shared inside this step. They are not copied first."
+    for e in [e for e in ev if _is_distances(e["path"], e["m"])] if table else []:
+        rows.append({"k": "distance", "d": _distance_box(e["path"], e["m"]) | {"out": _shape(w.shapes[e["outs"][0]])}})
     rows.append({"k": "core", "d": core_box})
 
     plus = False
@@ -1002,7 +1025,7 @@ def _read_attention(w, path, attn, result, nth=0, odd=False):
     title = {"MHA": "Attention, one K, V per head"}.get(kind, f"Attention, {kind}")
     rows.insert(0, {"k": "label", "d": {"label": title, "kind": title + (", reuse" if reuse is not None else "")}})
     return {"rows": rows, "plus": plus, "reuse": reuse, "proof": proof, "extra": bool(extra), "heads": heads, "kv": kv, "head_dim": d, "v_dim": w.shapes[v][-1],
-            "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else None} | ({"nth": nth} if odd else {})
+            "pos": "RoPE" if "rope" in picked else "ALiBi" if alibi else "distance table" if table else None} | ({"nth": nth} if odd else {})
 
 
 def _read_moe(path, calls, cfg):
@@ -1205,6 +1228,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         return (where.get(id(found[0]), ""), found[1]) if found else ("", "")
 
     watch, outer, whole = _Watch(), _Watch(whose), _Watch(lambda child: ("", ""))
+    watch.learned = any(_is_distances(n, m) for n, m in model.named_modules())
     pre = lambda m, f: handles.append(m.register_forward_pre_hook(f, with_kwargs=True))
     hook = lambda m, f: handles.append(m.register_forward_hook(f, with_kwargs=True))
     first = lambda a, k: a[0] if a else k.get("hidden_states")
@@ -1317,6 +1341,9 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         halves = [getattr(b, x, None) for x in ("intermediate", "output")]
         if all(isinstance(m, nn.Module) and any(_io(x) for x in m.children()) and not isinstance(getattr(b, "mlp", None), nn.Module) for m in halves):
             open_up |= {"intermediate", "output"}
+        for name, m in b.named_children():          # T5 has a list of small parts: each is a norm, the attention or the MLP, and the +
+            if isinstance(m, nn.ModuleList) and len(list(b.children())) == 1:
+                open_up |= {f"{name}.{n}" for n, x in m.named_children() if any(_is_norm(y) for y in x.children())}
         for name, m in b.named_modules():
             if not name:
                 continue
@@ -2122,7 +2149,7 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
         if path == "__steps__":
             now.append({"k": "part:Arithmetic", "d": _box("part:Arithmetic", "Arithmetic", m) | out})
             continue
-        if m is emb:
+        if m is emb or isinstance(m, nn.Embedding) and w is emb.weight and not any(x["k"] == "embed" for x in pre):    # T5 has it twice, as one table
             scale = getattr(m, "embed_scale", None)
             scale = float(scale) if scale is not None else 1.0
             k, d = "embed", _box("embed" + str(abs(scale - 1) > 1e-3), "Embedding", f"{_n(w.shape[0])} × {w.shape[1]}" + (
@@ -2139,6 +2166,9 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
             ends_params += _count(m)
         elif isinstance(m, nn.Embedding) and re.search(r"token_type|segment", _last(path).lower()):
             k, d = "segment", _box("segment", "Segment table", f"{_last(path)}, {_n(w.shape[0])} × {_n(w.shape[1])}", [(path, m)])
+            ends_params += _count(m)
+        elif _is_distances(path, m):
+            k, d = "distance", _distance_box(path, m)
             ends_params += _count(m)
         elif isinstance(m, nn.Embedding):
             table = True

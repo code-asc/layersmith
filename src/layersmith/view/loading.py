@@ -47,11 +47,26 @@ def _embeds(name, config):
     return cached_file(name, "modules.json", _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False) is not None
 
 
+class OwnCode(ValueError):
+    """The model comes with Python code of its own, and transformers cannot build it without."""
+
+
+@contextmanager
+def _no_own_code(name):
+    """Every load inside passes trust_remote_code=False, or transformers would ask in the terminal whether to run that code."""
+    try:
+        yield
+    except ValueError as e:
+        if "custom code" not in str(e):
+            raise
+        raise OwnCode(f"{name} needs code of its own, which layersmith does not run. Load it yourself and pass the model.") from e
+
+
 def _class_for(name):
     from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForImageTextToText
     text, picture = _kinds()
     try:
-        config = AutoConfig.from_pretrained(name)
+        config = AutoConfig.from_pretrained(name, trust_remote_code=False)
         kind = config.model_type
         if kind not in picture - text and _embeds(name, config):
             return AutoModel
@@ -112,7 +127,8 @@ def _look_again(make):
 
 def _open(name):
     """Load the model, but not one whose files do not fit: transformers fills what is missing with random numbers."""
-    model, report = _class_for(name).from_pretrained(name, dtype="auto", output_loading_info=True)
+    with _no_own_code(name):
+        model, report = _class_for(name).from_pretrained(name, dtype="auto", output_loading_info=True, trust_remote_code=False)
     missing = sorted(k for k in report["missing_keys"] if re.search(r"\.\d+\.", k))      # a last layer may be new, a block may not
     if missing:
         raise ValueError(f"The files of {name} do not fit {type(model).__name__}: {len(missing)} weights of its blocks are missing, such as "
@@ -126,12 +142,14 @@ def _need(name):
     from transformers import AutoConfig
 
     def build():
-        with torch.device("meta"):
-            _class_for(name).from_config(AutoConfig.from_pretrained(name))
+        with torch.device("meta"), _no_own_code(name):
+            _class_for(name).from_config(AutoConfig.from_pretrained(name, trust_remote_code=False), trust_remote_code=False)
     try:
         _look_again(build)
     except ImportError as e:
         raise ImportError(f"{e} Nothing was downloaded yet.") from e
+    except OwnCode:
+        raise
     except Exception:           # loading it for real gives the clear error
         pass
 

@@ -610,6 +610,26 @@ def test_files_that_do_not_fit_are_not_drawn(tmp_path, cls):
         inspect_model(str(tmp_path / "m"))
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_own_code_of_a_model_is_never_run(tmp_path, monkeypatch, known):
+    from layersmith.view import loading
+    asked, ran = [], tmp_path / "ran"
+    monkeypatch.setattr("builtins.input", lambda *a: asked.append(a) or "y")       # someone who says yes in the terminal
+    llama().save_pretrained(tmp_path / "m")
+    file = tmp_path / "m" / "config.json"
+    config = json.loads(file.read_text()) | {"auto_map": {"AutoConfig": "own.C", "AutoModelForCausalLM": "own.M"}}
+    file.write_text(json.dumps(config if known else config | {"model_type": "nobody_knows"}))
+    (tmp_path / "m" / "own.py").write_text(f"open({str(ran)!r}, 'w')")
+    if known:           # transformers has its own version of it
+        assert inspect_model(str(tmp_path / "m"))["check"]["ok"]
+    else:
+        with pytest.raises(ValueError, match="needs code of its own"):
+            inspect_model(str(tmp_path / "m"))
+        with pytest.raises(ValueError, match="needs code of its own"):      # known before the weights are downloaded
+            loading._need(str(tmp_path / "m"))
+    assert not asked and not ran.exists()
+
+
 @pytest.mark.parametrize("kind", ["Bert", "Roberta", "MPNet", "Electra"])
 def test_the_mlp_of_bert_is_put_together(kind):
     m = getattr(tf, kind + "Model")(getattr(tf, kind + "Config")(**BASE))
@@ -739,10 +759,10 @@ def test_missing_library_is_told_before_the_download(monkeypatch):
         assert dry_run, "downloaded too early"
         return [N(filename="model.safetensors", file_size=100, will_download=True)]
 
-    def missing(config):
+    def missing(config, **more):
         raise ImportError("\nThis model requires the timm library.")
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
-    monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name: None)
+    monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name, **more: None)
     monkeypatch.setattr(tf.AutoModelForCausalLM, "from_config", missing)
     with pytest.raises(ImportError, match="timm library.*Nothing was downloaded yet"):
         _fetch("some/model", lambda *a: None)

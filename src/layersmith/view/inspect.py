@@ -14,7 +14,7 @@ from torch.overrides import TorchFunctionMode
 from tqdm.auto import tqdm
 
 from .loading import _download
-from .source import _read_code
+from .source import _read_code, _run
 
 # ---------------------------------------------------------------- small helpers
 def _n(x):
@@ -119,6 +119,12 @@ def _tensor(x):
 def _copy(x):
     x = _tensor(x)
     return None if x is None or not x.is_floating_point() else x.detach().float().cpu().reshape(-1, x.shape[-1])
+
+
+def _exact(x):
+    """In 64 bits. Apple GPUs do not have those, so their numbers are taken to the CPU first."""
+    x = x.detach()
+    return (x.cpu() if x.device.type == "mps" else x).double()
 
 
 def _is(a, b):
@@ -266,7 +272,7 @@ def _running_order(model, lists):
         model.eval()
         with torch.no_grad():
             table = model.get_input_embeddings().weight
-            model(input_ids=torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0], use_cache=False)
+            _run(model, torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0])
     except Exception:
         return None
     finally:
@@ -352,7 +358,7 @@ def _name_weights(w, attn):
 
 def _product(w, e):
     """Work out a matmul or an einsum of two results again."""
-    a, b = (w.keep[n].detach().double().nan_to_num() for n in e["ins"][:2])
+    a, b = (_exact(w.keep[n]).nan_to_num() for n in e["ins"][:2])
     return torch.einsum(e["eq"], a, b) if e.get("eq") else a @ b
 
 
@@ -607,7 +613,7 @@ def _measured_root(w, score, soft):
     """What Q·K is divided by before the softmax, squared, read from the numbers. None if they do not agree on one."""
     try:
         points = _product(w, score)
-        given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].double().reshape(points.shape)
+        given = _exact(w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])]).reshape(points.shape)
         big = (given > -1e3) & (points.abs() > points.abs().max() * 0.05)
         share = (given[big] / points[big])
         middle = share.median()
@@ -625,7 +631,7 @@ def _with_earlier(w, q, root):
         return root
     for e in w.before(q):
         if e["m"] is None and re.fullmatch(_MUL, _bare(e["name"])) and len(e["ins"]) == 1:
-            a, b = (w.keep[n].detach().double() for n in (e["ins"][0], e["outs"][0]))
+            a, b = (_exact(w.keep[n]) for n in (e["ins"][0], e["outs"][0]))
             big = b.abs() >= b.abs().median()
             root *= float((a[big] / b[big]).median()) ** 2
     return round(root) if abs(root - round(root)) < 0.02 * root else round(root, 2)
@@ -634,7 +640,7 @@ def _with_earlier(w, q, root):
 def _attention_adds_up(w, core, parts, root, out):
     """Work the attention out again from the Q, K and V that were found. True if the result is what the model got."""
     close = lambda a, b: a.shape == b.shape and bool(torch.isclose(a, b, rtol=2e-2, atol=2e-2 * float(b.abs().max()) + 1e-6).all())
-    num = lambda x: x.detach().double().nan_to_num()
+    num = lambda x: _exact(x).nan_to_num()
     real = num(w.keep[out])
     if core:
         q, k, v = (num(w.keep[n]) for n in core["qkv"])
@@ -643,6 +649,7 @@ def _attention_adds_up(w, core, parts, root, out):
         points = q @ k.transpose(-1, -2) / math.sqrt(root)
         mask = core["mask"]
         if mask is not None:
+            mask = mask.to(points.device)
             points = points.masked_fill(~mask, -math.inf) if mask.dtype == torch.bool else points + mask.double()
         elif core["causal"]:
             points = points.masked_fill(torch.ones(points.shape[-2:], dtype=torch.bool, device=points.device).triu(1), -math.inf)
@@ -650,7 +657,7 @@ def _attention_adds_up(w, core, parts, root, out):
     q, score, soft, weigh, v = parts
     if any(e["name"].strip("_") not in ("matmul", "bmm") and not e.get("eq") for e in (score, weigh)):
         return None
-    given = w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])].detach().double()
+    given = _exact(w.keep[next(i for i in soft["ins"] if "x" in w.tags[i])])
     points = (_product(w, score) / math.sqrt(root)).reshape(given.shape)
     gap = given - points
     if not bool(((gap.abs() <= 2e-2 * points.abs().max() + 1e-6) | (gap < -1e3)).all()):
@@ -665,9 +672,9 @@ def _attention_adds_up(w, core, parts, root, out):
 
 def _rest_adds_up(w, soft, v, out, weigh=None):
     if weigh is not None and weigh.get("eq"):
-        mine, real = _product(w, weigh), w.keep[out].detach().double().nan_to_num()
+        mine, real = _product(w, weigh), _exact(w.keep[out]).nan_to_num()
         return bool(((mine - real).abs() <= 2e-2 * real.abs().max() + 1e-6).all())
-    share, value, real = (w.keep[n].detach().double().nan_to_num() for n in (soft["outs"][0], v, out))
+    share, value, real = (_exact(w.keep[n]).nan_to_num() for n in (soft["outs"][0], v, out))
     share = share[..., :value.shape[-2]].reshape(*value.shape[:-2], -1, value.shape[-2])        # a sink has a column of its own
     mine = share @ value
     return mine.shape == real.shape and bool(((mine - real).abs() <= 2e-2 * real.abs().max() + 1e-6).all())
@@ -1023,6 +1030,14 @@ def _read_moe(path, calls, cfg):
     return {"rows": rows, "plus": False, "width": size}
 
 
+def _inner_size(events, shapes):
+    """How wide the MLP is where it bends. The layers around it can be small ones that were added, as in LoRA. None if it is split in two."""
+    if any(e["name"].strip("_") in ("chunk", "split", "tensor_split") for e in events if e["m"] is None):
+        return None
+    acts = [e for e in events if (_is_act(e["m"]) if e["m"] is not None else re.search(ACTS, _bare(e["name"])))]
+    return shapes[acts[-1]["outs"][0]][-1] if acts else None
+
+
 def _read_mlp(w, path, mlp, result):
     chain = [e for e in w.before(result)]
     lin = [e for e in chain if e["m"] is not None and _io(e["m"])]
@@ -1035,7 +1050,7 @@ def _read_mlp(w, path, mlp, result):
     muls = [e for e in chain if e["m"] is None and e["name"].strip("_") in ("mul", "multiply", "imul", "rmul")
             and len(e["ins"]) == 2 and all(big(i) for i in e["ins"])]
     act = _act_name(acts[0]["name"]) if acts else None
-    width = _io(down["m"])[0]
+    width = _inner_size(chain, w.shapes) or _io(down["m"])[0]
     mod = lambda e: [(e["path"], e["m"])] if e["m"] is not None else []
     size = lambda e: {"out": _shape(w.shapes[e["outs"][0]])}
     rows, plus = [], False
@@ -1298,6 +1313,10 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         for name, m in b.named_children():          # a wrapper that holds the norms and the attention together, as in DBRX
             if "norm" in type(m).__name__.lower() and any(_hint(n, x) == "attn" for n, x in m.named_children()):
                 open_up.add(name)
+        # BERT and its relatives keep the way up of the MLP in one part and the way down, the + and the norm in another
+        halves = [getattr(b, x, None) for x in ("intermediate", "output")]
+        if all(isinstance(m, nn.Module) and any(_io(x) for x in m.children()) and not isinstance(getattr(b, "mlp", None), nn.Module) for m in halves):
+            open_up |= {"intermediate", "output"}
         for name, m in b.named_modules():
             if not name:
                 continue
@@ -1324,7 +1343,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         with torch.no_grad(), whole, outer, watch:
             whole.start(model, (ids,), {}, "")
             # transformers 4 hands K and V to later blocks through the cache only
-            got = model(input_ids=ids, use_cache=any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
+            got = _run(model, ids, any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
             whole.on = False
         outside = _way_outside(whole, outside, got, blocks_name)
         error = None
@@ -1561,6 +1580,7 @@ def _block(path, block, flow):
                     for row, key, look in zip(part["rows"][1:], ("in", "act", "out"), ("plain", "plain", "down")):
                         row["k"], row["d"]["kind"] = key, look
                 part["width"] = _io(lin[0])[1] if lin else None
+                part["width"] = _inner_size(ev, shapes) or part["width"]
             else:
                 p = parts[name]
                 part = p[role] or {"rows": p["list"], "plus": False}
@@ -1858,7 +1878,7 @@ def _weigh(blocks, ends, roles, cfg, tick):
         big = [p.detach() for p in b.parameters() if p.is_floating_point() and p.dim() >= 2]
         count = sum(p.numel() for p in big)
         got["rms"] = real(math.sqrt(sum(p.float().pow(2).sum().item() for p in big) / count)) if count else None
-        x, y = ends[i][:2]
+        x, y = ends.get(i, (None, None))[:2]
         fits = x is not None and y is not None and x.shape == y.shape
         got["move"] = real(((y - x).norm(dim=-1) / x.norm(dim=-1)).median().item()) if fits else None
         out.append(got)
@@ -1926,7 +1946,7 @@ def _look(model, blocks, tokens, wanted):
     try:
         model.eval()
         with torch.no_grad(), mode:
-            model(input_ids=ids, use_cache=False)
+            _run(model, ids)
     except _Enough:
         pass
     finally:
@@ -2008,8 +2028,8 @@ def _sees_ahead(model):
     try:
         model.eval()
         with torch.no_grad():
-            a, b = (_tensor(getattr(o, "logits", None) if hasattr(o, "logits") else o)[0, 0].double().nan_to_num() for o in (
-                model(input_ids=x[None], use_cache=False) for x in ids))
+            a, b = (_exact(_tensor(getattr(o, "logits", None) if hasattr(o, "logits") else o)[0, 0]).nan_to_num() for o in (
+                _run(model, x[None]) for x in ids))
         return bool((a - b).abs().max() > 1e-4 * a.abs().max())
     except Exception:
         return False
@@ -2117,6 +2137,9 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
         elif isinstance(m, nn.Embedding) and not re.search(r"pos|wpe", _last(path).lower()) and w.shape[0] >= min(1000, emb.weight.shape[0] // 2):
             k, d = "embed2", _box("embed2", "Second embedding", f"{_last(path)}, {_n(w.shape[0])} × {_n(w.shape[1])}", [(path, m)])
             ends_params += _count(m)
+        elif isinstance(m, nn.Embedding) and re.search(r"token_type|segment", _last(path).lower()):
+            k, d = "segment", _box("segment", "Segment table", f"{_last(path)}, {_n(w.shape[0])} × {_n(w.shape[1])}", [(path, m)])
+            ends_params += _count(m)
         elif isinstance(m, nn.Embedding):
             table = True
             k, d = "pos", _box("table", "Learned position table", f"{_last(path)}, max {_n(w.shape[0])} tokens", [(path, m)])
@@ -2144,8 +2167,10 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     for i, b in enumerate(blocks):
         path = f"{blocks_name}.{i}"
         rows, got = read[i][:2]
-        got["norms"] = sum(1 for r in rows if r["k"].startswith("n"))
-        got["norm"] = next((r["d"]["title"] for r in rows if r["k"].startswith("n")), None)
+        # in BERT the first norm comes after the +, inside the attention
+        norms = [r["d"]["title"] for r in rows if r["k"].startswith("n")]
+        norms += [x["d"]["title"] for r in rows if r["k"] == "attn" for x in r["rows"] if x["k"].startswith("after:") and "norm" in x["k"].lower()]
+        got["norms"], got["norm"] = len(norms), next(iter(norms), None)
         for r in rows:
             keys = {x["k"]: x["d"] for x in r.get("rows", [])}
             if r["k"] == "attn" and got.get("heads") and "core" not in keys:
@@ -2217,10 +2242,13 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
     # K and V numbers per token; MLA keeps its one compressed vector and the part of K that RoPE turned
     packed = (_cfg(cfg, "kv_lora_rank") or 0) and cfg.kv_lora_rank + (_cfg(cfg, "qk_rope_head_dim") or 0)
     keeps = [0 if not x.get("kv") or x.get("reuse") is not None else packed if packed and x.get("attn") == "MLA" else x["kv"] * (x["head_dim"] + x["v_dim"]) for x in info]
+    stored = keeps
+    if ahead:       # it reads all tokens at once, so there is nothing to keep for the next one
+        keeps = [0] * len(keeps)
     cached = sum(1 for k in keeps if k)
     cache = sum(k * (min(1000, window) if s else 1000) * 2 for k, s in zip(keeps, slides))
-    cache_text = "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
-    check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, keeps, sees, sure, lost)
+    cache_text = "none, it reads all tokens at once" if ahead else "none found" if not cache else _bytes(cache) + (f" in {cached} of {len(blocks)} blocks" if cached < len(blocks) else "")
+    check = _verdict(model, blocks, info, [r[3] for r in read], [r[4] for r in read], times, stored, sees, sure, lost)
     if ahead:
         check["said"].append("Every token also looks at the later ones, as the model is set up now. That was measured: the first token noticed a change in the last.")
     repeats = _repeats(same)

@@ -22,13 +22,56 @@ def _kinds():
     return set(auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES), set(auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES)
 
 
-def _class_for(name):
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
+def _encoders():
+    """The kinds of model that read text without writing any, such as BERT. Embedding models are made from them."""
+    from transformers.models.auto import modeling_auto as auto
+    return set(auto.MODEL_FOR_MASKED_LM_MAPPING_NAMES)
+
+
+def _embeds(name, config):
+    """Is this a model that turns text into numbers? Then it has no layer that picks the next token, and should not get an empty one."""
+    from transformers.models.auto import modeling_auto as auto
+    from transformers.utils import cached_file
+    kind, encoders = config.model_type, _encoders()
+    if kind in encoders and kind not in _kinds()[0]:
+        return True
+    plain = auto.MODEL_MAPPING_NAMES.get(kind)
+    classes = config.architectures or []
+    # an encoder that was trained further, to rank or to sort texts, has no layer for the next token either
+    if kind in encoders and classes and not any(re.search(r"CausalLM|LMHead|MaskedLM|PreTraining|ConditionalGeneration", c) for c in classes):
+        return True
+    # the files of Bloom name the plain class too, but it writes text: its last layer shares the weights of the embedding
+    if set(classes) & set([plain] if isinstance(plain, str) else plain or []) and not getattr(config, "tie_word_embeddings", True):
+        return True
+    # sentence-transformers puts this file in every model it saves
+    return cached_file(name, "modules.json", _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False) is not None
+
+
+class OwnCode(ValueError):
+    """The model comes with Python code of its own, and transformers cannot build it without."""
+
+
+@contextmanager
+def _no_own_code(name):
+    """Every load inside passes trust_remote_code=False, or transformers would ask in the terminal whether to run that code."""
     try:
-        kind = AutoConfig.from_pretrained(name).model_type
+        yield
+    except ValueError as e:
+        if "custom code" not in str(e):
+            raise
+        raise OwnCode(f"{name} needs code of its own, which layersmith does not run. Load it yourself and pass the model.") from e
+
+
+def _class_for(name):
+    from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForImageTextToText
+    text, picture = _kinds()
+    try:
+        config = AutoConfig.from_pretrained(name, trust_remote_code=False)
+        kind = config.model_type
+        if kind not in picture - text and _embeds(name, config):
+            return AutoModel
     except Exception:           # loading it gives the clear error
         return AutoModelForCausalLM
-    text, picture = _kinds()
     return AutoModelForImageTextToText if kind in picture - text else AutoModelForCausalLM
 
 
@@ -82,18 +125,31 @@ def _look_again(make):
         raise ImportError(f"{first} If you have just installed it, restart Python or the notebook kernel.") from e
 
 
+def _open(name):
+    """Load the model, but not one whose files do not fit: transformers fills what is missing with random numbers."""
+    with _no_own_code(name):
+        model, report = _class_for(name).from_pretrained(name, dtype="auto", output_loading_info=True, trust_remote_code=False)
+    missing = sorted(k for k in report["missing_keys"] if re.search(r"\.\d+\.", k))      # a last layer may be new, a block may not
+    if missing:
+        raise ValueError(f"The files of {name} do not fit {type(model).__name__}: {len(missing)} weights of its blocks are missing, such as "
+                         f"{missing[0]}. It probably needs its own code, which layersmith does not run. Load it yourself and pass the model.")
+    return model
+
+
 def _need(name):
     """Build the model without weights, so a library it needs and that is missing is known before a large download."""
     import torch
     from transformers import AutoConfig
 
     def build():
-        with torch.device("meta"):
-            _class_for(name).from_config(AutoConfig.from_pretrained(name))
+        with torch.device("meta"), _no_own_code(name):
+            _class_for(name).from_config(AutoConfig.from_pretrained(name, trust_remote_code=False), trust_remote_code=False)
     try:
         _look_again(build)
     except ImportError as e:
         raise ImportError(f"{e} Nothing was downloaded yet.") from e
+    except OwnCode:
+        raise
     except Exception:           # loading it for real gives the clear error
         pass
 
@@ -275,10 +331,10 @@ def _opening(tell):
 def _download(name, tell=None):
     try:
         if tell is None:
-            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
+            return _look_again(lambda: _open(name))
         _fetch(name, tell)
         with _opening(tell):
-            return _look_again(lambda: _class_for(name).from_pretrained(name, dtype="auto"))
+            return _look_again(lambda: _open(name))
     except OSError as e:
         if re.search(r"gated|private repo|\b40[13]\b|restricted", str(e), re.I):
             raise OSError(f"{name} could not be opened. Check the spelling. If the model is gated or private, ask for access on "

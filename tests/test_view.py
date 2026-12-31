@@ -484,6 +484,25 @@ def test_search(site, monkeypatch):
         assert asked[-1]["search"] == "google/gemma-3n-E4B-it"
 
 
+def test_search_finds_embedding_models(site, monkeypatch):
+    import huggingface_hub
+    listed = [hub_model("a/minilm", ["onnx"], type="bert", task="sentence-similarity", F32=1000, I64=1), hub_model("a/mpnet", type="mpnet", task="feature-extraction"),
+              hub_model("a/qwen", type="qwen3", task="feature-extraction"), hub_model("a/bin", ["onnx", "pytorch"], type="xlm-roberta", task="sentence-similarity"),
+              hub_model("b/sound", type="wavlm", task="feature-extraction"), hub_model("b/onnx", ["onnx"], type="bert", task="feature-extraction"),
+              hub_model("b/fill", type="bert", task="fill-mask")]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_models", lambda self, **how: iter(listed))
+    got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
+    assert [m["name"] for m in got["found"]] == ["a/minilm", "a/mpnet", "a/qwen", "a/bin"]
+    assert {m["name"] for m in got["other"]} == {"b/sound", "b/onnx", "b/fill"}
+    why = {m["name"]: m["why"] for m in got["other"]}
+    assert "does not know" not in why["b/sound"]        # transformers knows it, but it is not for text
+    own = hub_model("b/own", type="bert", task="feature-extraction", F32=10)
+    own.config.update(architectures=["JinaBertForMaskedLM"], auto_map={"AutoModel": "x"})
+    listed[:] = [hub_model("a/both", ["gguf"], type="bert", task="feature-extraction", F32=10), own]
+    got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
+    assert [m["name"] for m in got["found"]] == ["a/both"] and "code of its own" in got["other"][0]["why"]
+
+
 def test_search_without_internet(site, monkeypatch):
     import huggingface_hub
 
@@ -561,6 +580,119 @@ def test_picture_models_are_opened_by_name(tmp_path):
     assert len(d["blocks"]) == 3 and outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
 
 
+@pytest.mark.parametrize("kind, cls, marked", [("Bert", "BertModel", True), ("Bert", "BertModel", False), ("MPNet", "MPNetForMaskedLM", False),
+                                               ("XLMRoberta", "XLMRobertaModel", False), ("DistilBert", "DistilBertModel", False), ("Qwen3", "Qwen3Model", True), ("Qwen3", "Qwen3Model", False),
+                                               ("Bert", "BertForSequenceClassification", False), ("XLMRoberta", "XLMRobertaForSequenceClassification", False)])
+def test_embedding_models_are_opened_without_logits(tmp_path, kind, cls, marked):
+    config = getattr(tf, kind + "Config")(**({**BASE, "dim": 64, "hidden_dim": 128, "n_layers": 3, "n_heads": 4} if kind == "DistilBert" else
+                                             {**BASE, "num_key_value_heads": 2, "head_dim": 16} if kind == "Qwen3" else BASE))
+    getattr(tf, cls)(config).save_pretrained(tmp_path / "m")
+    if marked:
+        (tmp_path / "m" / "modules.json").write_text("[]")
+    d = inspect_model(str(tmp_path / "m"))
+    assert len(d["blocks"]) == 3 and d["check"]["ok"], d["check"]["wrong"]
+    assert "Logits" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("cls", ["BloomForCausalLM", "BloomModel"])
+def test_a_model_that_writes_keeps_its_logits(tmp_path, cls):
+    getattr(tf, cls)(tf.BloomConfig(vocab_size=500, hidden_size=64, n_layer=2, n_head=4)).save_pretrained(tmp_path / "m")
+    assert "Logits" in json.dumps(inspect_model(str(tmp_path / "m")))
+
+
+@pytest.mark.parametrize("cls", ["BertModel", "BertForMaskedLM"])
+def test_files_that_do_not_fit_are_not_drawn(tmp_path, cls):
+    from safetensors.torch import load_file, save_file
+    getattr(tf, cls)(tf.BertConfig(**BASE)).save_pretrained(tmp_path / "m")
+    file = tmp_path / "m" / "model.safetensors"
+    save_file({k.replace("intermediate.dense", "mlp.gated"): v for k, v in load_file(file).items()}, file, metadata={"format": "pt"})
+    with pytest.raises(ValueError, match="weights of its blocks are missing"):
+        inspect_model(str(tmp_path / "m"))
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_own_code_of_a_model_is_never_run(tmp_path, monkeypatch, known):
+    from layersmith.view import loading
+    asked, ran = [], tmp_path / "ran"
+    monkeypatch.setattr("builtins.input", lambda *a: asked.append(a) or "y")       # someone who says yes in the terminal
+    llama().save_pretrained(tmp_path / "m")
+    file = tmp_path / "m" / "config.json"
+    config = json.loads(file.read_text()) | {"auto_map": {"AutoConfig": "own.C", "AutoModelForCausalLM": "own.M"}}
+    file.write_text(json.dumps(config if known else config | {"model_type": "nobody_knows"}))
+    (tmp_path / "m" / "own.py").write_text(f"open({str(ran)!r}, 'w')")
+    if known:           # transformers has its own version of it
+        assert inspect_model(str(tmp_path / "m"))["check"]["ok"]
+    else:
+        with pytest.raises(ValueError, match="needs code of its own"):
+            inspect_model(str(tmp_path / "m"))
+        with pytest.raises(ValueError, match="needs code of its own"):      # known before the weights are downloaded
+            loading._need(str(tmp_path / "m"))
+    assert not asked and not ran.exists()
+
+
+@pytest.mark.parametrize("kind", ["Bert", "Roberta", "MPNet", "Electra"])
+def test_the_mlp_of_bert_is_put_together(kind):
+    m = getattr(tf, kind + "Model")(getattr(tf, kind + "Config")(**BASE))
+    d = inspect_model(m, "x")
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert outline(d) == ["attn", "mlp", "add2", "n5"]
+    assert fact(d, "Sizes", "MLP inner size")[0] == "128" and fact(d, "How it is built", "Norms per block")[0] == "2"
+    assert d["blocks"][0]["mlp"] == 2 * 64 * 128 + 64 + 128
+    assert fact(d, "Memory", "KV cache for 1,000 tokens, 16-bit")[0] == "none, it reads all tokens at once"
+    assert all(k == 0 for k, _ in d["memory"]["kv"])        # the Memory view of the page adds these up
+
+
+def test_the_mark_of_sentence_transformers_counts(tmp_path):
+    tf.Qwen3ForCausalLM(tf.Qwen3Config(**BASE, num_key_value_heads=2, head_dim=16)).save_pretrained(tmp_path / "m")
+    assert "Logits" in json.dumps(inspect_model(str(tmp_path / "m")))
+    (tmp_path / "m" / "modules.json").write_text("[]")
+    assert "Logits" not in json.dumps(inspect_model(str(tmp_path / "m")))
+
+
+def test_a_model_without_a_cache_option(monkeypatch):
+    m = tf.BertModel(tf.BertConfig(**BASE)).eval()
+    real = m.forward
+    m.forward = lambda input_ids: real(input_ids=input_ids)
+    assert inspect_model(m, "x")["check"]["ok"]
+
+
+def test_blocks_that_are_not_called_as_a_whole():
+    d = inspect_model(tf.SqueezeBertModel(tf.SqueezeBertConfig(**BASE, embedding_size=64)), "x")
+    assert len(d["blocks"]) == 3 and not d["check"]["ok"]
+
+
+@pytest.mark.parametrize("kind", ["bert", "llama"])
+def test_lora_does_not_change_the_size_of_the_mlp(kind):
+    class Lora(torch.nn.Module):
+        def __init__(self, base):
+            super().__init__()
+            self.base, self.a, self.b = base, torch.nn.Linear(base.in_features, 4, bias=False), torch.nn.Linear(4, base.out_features, bias=False)
+
+        def forward(self, x):
+            return self.base(x) + self.b(self.a(x))
+    m = tf.BertModel(tf.BertConfig(**BASE)) if kind == "bert" else llama()
+    for block in m.encoder.layer if kind == "bert" else m.model.layers:
+        for part, name in ([(block.intermediate, "dense"), (block.output, "dense")] if kind == "bert" else [(block.mlp, x) for x in ("gate_proj", "up_proj", "down_proj")]):
+            setattr(part, name, Lora(getattr(part, name)))
+    d = inspect_model(m, "x")
+    assert d["check"]["ok"] and fact(d, "Sizes", "MLP inner size")[0] == "128"
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.parametrize("make", [lambda: tf.BertModel(tf.BertConfig(**BASE)), llama, lambda: build(tf.GPT2Config(vocab_size=500, n_embd=64, n_layer=2, n_head=4))])
+def test_the_check_works_on_an_apple_gpu(make):
+    m = make()
+    cpu, gpu = inspect_model(m, "x"), inspect_model(m.to("mps"), "x")
+    assert gpu["check"]["ok"], gpu["check"]["wrong"]
+    assert gpu["check"]["said"] == cpu["check"]["said"] and gpu["facts"]["How it is built"] == cpu["facts"]["How it is built"]
+
+
+def test_the_segment_table_is_not_called_a_position_table():
+    d = inspect_model(tf.BertModel(tf.BertConfig(**BASE)), "x")
+    titles = [x["d"]["title"] for x in d["pre"] if x["k"] in ("segment", "pos")]
+    assert sorted(titles) == ["Learned position table", "Segment table"]
+
+
 def test_the_part_that_joins_pictures_and_text_is_not_the_model():
     text = dict(BASE, model_type="mistral", num_key_value_heads=2, head_dim=16, pad_token_id=0)
     seen = dict(hidden_size=64, intermediate_size=96, num_hidden_layers=5, num_attention_heads=4)
@@ -627,10 +759,10 @@ def test_missing_library_is_told_before_the_download(monkeypatch):
         assert dry_run, "downloaded too early"
         return [N(filename="model.safetensors", file_size=100, will_download=True)]
 
-    def missing(config):
+    def missing(config, **more):
         raise ImportError("\nThis model requires the timm library.")
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
-    monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name: None)
+    monkeypatch.setattr(tf.AutoConfig, "from_pretrained", lambda name, **more: None)
     monkeypatch.setattr(tf.AutoModelForCausalLM, "from_config", missing)
     with pytest.raises(ImportError, match="timm library.*Nothing was downloaded yet"):
         _fetch("some/model", lambda *a: None)

@@ -33,6 +33,7 @@ def _with(values):
 
 _FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}       # bytes for one weight
 _WRITES = {None, "text-generation", "image-text-to-text", "any-to-any", "audio-text-to-text", "video-text-to-text"}
+_EMBEDS = {"sentence-similarity", "feature-extraction"}      # text to numbers, to compare what it means
 _PACKED = {"bitsandbytes", "4-bit", "8-bit", "awq", "gptq", "compressed-tensors"}
 
 
@@ -44,23 +45,23 @@ def _memory():
         return None
 
 
-def _why_not(m, known):
-    """Why a model from the search cannot be opened here, or None if it can."""
+def _why_not(m, known, embeds=frozenset()):
+    """Why a model from the search cannot be opened here, or None if it can. `embeds` are the kinds that can be an embedding model."""
     tags, kind, task = set(m.tags or []), (m.config or {}).get("model_type"), m.pipeline_tag
     kinds = dict(m.safetensors.parameters) if m.safetensors else {}
     if "gguf" in tags:
         return "GGUF file for llama.cpp. Look for the original model."
     if "mlx" in tags:
         return "Version for Apple MLX. Look for the original model."
-    if "onnx" in tags and not kinds:
+    if "onnx" in tags and not kinds and "pytorch" not in tags:
         return "ONNX version. Look for the original model."
     if tags & {"peft", "lora"}:
         return "An add-on (LoRA) for another model, not a whole model."
-    if task not in _WRITES:
-        return f"Made for {task.replace('-', ' ')}, not for writing text."
+    if task not in _WRITES | _EMBEDS:
+        return f"Made for {task.replace('-', ' ')}, not for writing or comparing text."
     if tags & _PACKED or sum(n for k, n in kinds.items() if k not in _FLOATS) > 0.1 * sum(kinds.values()):
         return "Its weights are packed into fewer bits. Look for a 16-bit version."
-    if kind not in known:
+    if kind not in (embeds if task in _EMBEDS else known):
         return (f"Your version of transformers does not know this kind of model ({kind})." if kind else
                 "Has no settings file that transformers can read.")
     return None
@@ -70,11 +71,11 @@ def _search(text, token=None):
     """Models on Hugging Face that match, the most downloaded first: those that can be opened, and a few that cannot, with the reason."""
     from huggingface_hub import HfApi
 
-    from .loading import _kinds
-    known, room, found, other = set().union(*_kinds()), _memory(), [], []
+    from .loading import _encoders, _kinds
+    known, embeds, room, found, other = set().union(*_kinds()), _kinds()[0] | _encoders(), _memory(), [], []
     for m in HfApi().list_models(search=text, sort="downloads", limit=100, token=token,
                                  expand=["downloads", "gated", "safetensors", "tags", "config", "pipeline_tag"]):
-        why = _why_not(m, known)
+        why = _why_not(m, known, embeds)
         if why:
             other.append({"name": m.id, "why": why})
             continue

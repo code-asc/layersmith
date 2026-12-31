@@ -484,6 +484,18 @@ def test_search(site, monkeypatch):
         assert asked[-1]["search"] == "google/gemma-3n-E4B-it"
 
 
+def test_search_finds_embedding_models(site, monkeypatch):
+    import huggingface_hub
+    listed = [hub_model("a/minilm", ["onnx"], type="bert", task="sentence-similarity", F32=1000, I64=1), hub_model("a/mpnet", type="mpnet", task="feature-extraction"),
+              hub_model("a/qwen", type="qwen3", task="feature-extraction"), hub_model("a/bin", ["onnx", "pytorch"], type="xlm-roberta", task="sentence-similarity"),
+              hub_model("b/sound", type="wavlm", task="feature-extraction"), hub_model("b/onnx", ["onnx"], type="bert", task="feature-extraction"),
+              hub_model("b/fill", type="bert", task="fill-mask")]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_models", lambda self, **how: iter(listed))
+    got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
+    assert [m["name"] for m in got["found"]] == ["a/minilm", "a/mpnet", "a/qwen", "a/bin"]
+    assert {m["name"] for m in got["other"]} == {"b/sound", "b/onnx", "b/fill"}
+
+
 def test_search_without_internet(site, monkeypatch):
     import huggingface_hub
 
@@ -559,6 +571,31 @@ def test_picture_models_are_opened_by_name(tmp_path):
     m.save_pretrained(tmp_path / "vl")
     d = inspect_model(str(tmp_path / "vl"))
     assert len(d["blocks"]) == 3 and outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
+
+
+@pytest.mark.parametrize("kind, cls, marked", [("Bert", "BertModel", True), ("Bert", "BertModel", False), ("MPNet", "MPNetForMaskedLM", False),
+                                               ("XLMRoberta", "XLMRobertaModel", False), ("DistilBert", "DistilBertModel", False), ("Qwen3", "Qwen3Model", True)])
+def test_embedding_models_are_opened_without_logits(tmp_path, kind, cls, marked):
+    config = getattr(tf, kind + "Config")(**({**BASE, "dim": 64, "hidden_dim": 128, "n_layers": 3, "n_heads": 4} if kind == "DistilBert" else
+                                             {**BASE, "num_key_value_heads": 2, "head_dim": 16} if kind == "Qwen3" else BASE))
+    getattr(tf, cls)(config).save_pretrained(tmp_path / "m")
+    if marked:
+        (tmp_path / "m" / "modules.json").write_text("[]")
+    d = inspect_model(str(tmp_path / "m"))
+    assert len(d["blocks"]) == 3 and d["check"]["ok"], d["check"]["wrong"]
+    assert "Logits" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("cls", ["BloomForCausalLM", "BloomModel"])
+def test_a_model_that_writes_keeps_its_logits(tmp_path, cls):
+    getattr(tf, cls)(tf.BloomConfig(vocab_size=500, hidden_size=64, n_layer=2, n_head=4)).save_pretrained(tmp_path / "m")
+    assert "Logits" in json.dumps(inspect_model(str(tmp_path / "m")))
+
+
+def test_the_segment_table_is_not_called_a_position_table():
+    d = inspect_model(tf.BertModel(tf.BertConfig(**BASE)), "x")
+    titles = [x["d"]["title"] for x in d["pre"] if x["k"] in ("segment", "pos")]
+    assert sorted(titles) == ["Learned position table", "Segment table"]
 
 
 def test_the_part_that_joins_pictures_and_text_is_not_the_model():

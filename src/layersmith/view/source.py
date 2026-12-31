@@ -9,6 +9,13 @@ import torch
 import torch.nn as nn
 
 
+def _run(model, ids, use_cache=False):
+    """Run the model on these tokens. Some encoders, such as DistilBERT in transformers 4, have no cache and refuse the option."""
+    takes = inspect.signature(model.forward).parameters
+    cache = {"use_cache": use_cache} if "use_cache" in takes or any(p.kind is p.VAR_KEYWORD for p in takes.values()) else {}
+    return model(input_ids=ids, **cache)
+
+
 class _Enough(Exception):
     pass
 
@@ -77,7 +84,7 @@ def _follow(model, blocks, wanted, files):
     try:
         model.eval()
         with torch.no_grad():
-            model(input_ids=torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0], use_cache=False)
+            _run(model, torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0])
     except _Enough:
         pass
     finally:

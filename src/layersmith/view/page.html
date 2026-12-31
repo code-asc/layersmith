@@ -190,7 +190,7 @@ paint();OS.addEventListener("change",paint);
 <script>
 const M=__DATA__,SERVER=__SERVER__;
 const WHAT={
-"embed":"Looks up one row of numbers for each token.","pos":"Adds a learned row for position 0, 1, 2 and so on, so the model knows the order of the tokens.",
+"embed":"Looks up one row of numbers for each token.","segment":"Adds a learned row that says which text a token is from, when the model reads two texts at once.","pos":"Adds a learned row for position 0, 1, 2 and so on, so the model knows the order of the tokens.",
 "proj":"Changes the size of the token vectors.","norm":"Brings each token's numbers back to a steady size.",
 "n1":"Brings each token's numbers to a steady size before the next part.","n2":"Steadies the output of attention before it is added to the token.",
 "n3":"Brings each token's numbers to a steady size before the MLP.","n4":"Steadies the output of the MLP before it is added to the token.","n5":"Steadies the token after the MLP result was added.",

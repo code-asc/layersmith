@@ -22,13 +22,37 @@ def _kinds():
     return set(auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES), set(auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES)
 
 
+def _encoders():
+    """The kinds of model that read text without writing any, such as BERT. Embedding models are made from them."""
+    from transformers.models.auto import modeling_auto as auto
+    return set(auto.MODEL_FOR_MASKED_LM_MAPPING_NAMES)
+
+
+def _embeds(name, config):
+    """Is this a model that turns text into numbers? Then it has no layer that picks the next token, and should not get an empty one."""
+    from transformers.models.auto import modeling_auto as auto
+    from transformers.utils import cached_file
+    kind, encoders = config.model_type, _encoders()
+    if kind in encoders and kind not in _kinds()[0]:
+        return True
+    plain = auto.MODEL_MAPPING_NAMES.get(kind)
+    # only for encoders: Bloom writes text, but its files name the plain class too
+    if kind in encoders and set(config.architectures or []) & set([plain] if isinstance(plain, str) else plain or []):
+        return True
+    # sentence-transformers puts this file in every model it saves
+    return cached_file(name, "modules.json", _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False) is not None
+
+
 def _class_for(name):
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
+    from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForImageTextToText
+    text, picture = _kinds()
     try:
-        kind = AutoConfig.from_pretrained(name).model_type
+        config = AutoConfig.from_pretrained(name)
+        kind = config.model_type
+        if kind not in picture - text and _embeds(name, config):
+            return AutoModel
     except Exception:           # loading it gives the clear error
         return AutoModelForCausalLM
-    text, picture = _kinds()
     return AutoModelForImageTextToText if kind in picture - text else AutoModelForCausalLM
 
 

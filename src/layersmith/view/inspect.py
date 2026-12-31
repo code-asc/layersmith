@@ -14,7 +14,7 @@ from torch.overrides import TorchFunctionMode
 from tqdm.auto import tqdm
 
 from .loading import _download
-from .source import _read_code
+from .source import _read_code, _run
 
 # ---------------------------------------------------------------- small helpers
 def _n(x):
@@ -266,7 +266,7 @@ def _running_order(model, lists):
         model.eval()
         with torch.no_grad():
             table = model.get_input_embeddings().weight
-            model(input_ids=torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0], use_cache=False)
+            _run(model, torch.tensor([[11, 25, 7, 42]], device=table.device) % table.shape[0])
     except Exception:
         return None
     finally:
@@ -1324,7 +1324,7 @@ def _trace(model, blocks_name, blocks, cfg, tick):
         with torch.no_grad(), whole, outer, watch:
             whole.start(model, (ids,), {}, "")
             # transformers 4 hands K and V to later blocks through the cache only
-            got = model(input_ids=ids, use_cache=any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
+            got = _run(model, ids, any(getattr(m, "is_kv_shared_layer", False) is True for m in blocks.modules()))
             whole.on = False
         outside = _way_outside(whole, outside, got, blocks_name)
         error = None
@@ -1926,7 +1926,7 @@ def _look(model, blocks, tokens, wanted):
     try:
         model.eval()
         with torch.no_grad(), mode:
-            model(input_ids=ids, use_cache=False)
+            _run(model, ids)
     except _Enough:
         pass
     finally:
@@ -2009,7 +2009,7 @@ def _sees_ahead(model):
         model.eval()
         with torch.no_grad():
             a, b = (_tensor(getattr(o, "logits", None) if hasattr(o, "logits") else o)[0, 0].double().nan_to_num() for o in (
-                model(input_ids=x[None], use_cache=False) for x in ids))
+                _run(model, x[None]) for x in ids))
         return bool((a - b).abs().max() > 1e-4 * a.abs().max())
     except Exception:
         return False
@@ -2116,6 +2116,9 @@ def _read_model(model, name, cfg, blocks_name, blocks, same, progress, _tell):
             ends_params += 0 if tied else _count(m)
         elif isinstance(m, nn.Embedding) and not re.search(r"pos|wpe", _last(path).lower()) and w.shape[0] >= min(1000, emb.weight.shape[0] // 2):
             k, d = "embed2", _box("embed2", "Second embedding", f"{_last(path)}, {_n(w.shape[0])} × {_n(w.shape[1])}", [(path, m)])
+            ends_params += _count(m)
+        elif isinstance(m, nn.Embedding) and re.search(r"token_type|segment", _last(path).lower()):
+            k, d = "segment", _box("segment", "Segment table", f"{_last(path)}, {_n(w.shape[0])} × {_n(w.shape[1])}", [(path, m)])
             ends_params += _count(m)
         elif isinstance(m, nn.Embedding):
             table = True

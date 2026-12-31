@@ -240,7 +240,7 @@ Install it and click **Add model** again. With `transformers` 5 you do not have 
 ![The progress of a model that is being downloaded](docs/loading.png)
 
 Models that layersmith cannot open are listed below the others when there is room, with the reason: GGUF and MLX files, 4-bit, 8-bit and
-other packed versions, add-ons (LoRA), models that do not write text, and kinds that your version of `transformers` does not know.
+other packed versions, add-ons (LoRA), models that neither write text nor turn it into embeddings, and kinds that your version of `transformers` does not know.
 
 ### Remove a model
 
@@ -337,7 +337,9 @@ infinite. Below that you can pick a length, a batch and a precision to see what 
 
 ## Good to know
 
-- It is made for models that write text and that `transformers` can load. For models that also take pictures, such as Ministral 3 or
+- It is made for models that write text, and for embedding models that turn text into numbers, such as
+  `sentence-transformers/all-MiniLM-L6-v2`, if `transformers` can load them. Embedding models are drawn without logits, because they do
+  not predict a next token. For models that also take pictures, such as Ministral 3 or
   LLaVA, it draws the part that writes the text.
 - Models are kept in Hugging Face's own folder, `~/.cache/huggingface/hub`, not in your virtual environment, so all your projects share them.
   `hf cache ls` lists them and `hf cache rm` removes one. To use another folder, set `HF_HOME` before you start Python.

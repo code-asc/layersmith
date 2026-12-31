@@ -503,6 +503,18 @@ def test_search_finds_embedding_models(site, monkeypatch):
     assert [m["name"] for m in got["found"]] == ["a/both"] and "code of its own" in got["other"][0]["why"]
 
 
+def test_search_finds_the_reading_part_of_t5(site, monkeypatch):
+    import huggingface_hub
+    t5 = lambda name, cls, tags=(): hub_model(name, list(tags), type="t5", task="feature-extraction", F32=10)
+    listed = [t5("a/reads", "T5EncoderModel"), t5("a/marked", "T5ForConditionalGeneration", ["sentence-transformers"]), t5("b/both", "T5ForConditionalGeneration"), hub_model("b/writes", type="t5", task="text-generation", F32=10)]
+    for m, cls in zip(listed, ["T5EncoderModel"] + 3 * ["T5ForConditionalGeneration"]):
+        m.config["architectures"] = [cls]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_models", lambda self, **how: iter(listed))
+    got = json.loads(call(site[1] + "/search", {"text": "x"}, **{"X-Layersmith": site[0].token})[1])
+    assert [m["name"] for m in got["found"]] == ["a/reads", "a/marked"]
+    assert len(got["other"]) == 2 and all("a part that writes" in m["why"] for m in got["other"])
+
+
 def test_search_without_internet(site, monkeypatch):
     import huggingface_hub
 
@@ -640,6 +652,58 @@ def test_the_mlp_of_bert_is_put_together(kind):
     assert d["blocks"][0]["mlp"] == 2 * 64 * 128 + 64 + 128
     assert fact(d, "Memory", "KV cache for 1,000 tokens, 16-bit")[0] == "none, it reads all tokens at once"
     assert all(k == 0 for k, _ in d["memory"]["kv"])        # the Memory view of the page adds these up
+
+
+T5 = dict(vocab_size=500, d_model=64, d_kv=16, d_ff=128, num_layers=3, num_heads=4)
+
+
+@pytest.mark.parametrize("attention", ["sdpa", "eager"])
+@pytest.mark.parametrize("kind, act", [("T5", "relu"), ("T5", "gated-gelu"), ("MT5", "gated-gelu"), ("UMT5", "gated-gelu")])
+def test_the_reading_part_of_t5(kind, act, attention):
+    config = getattr(tf, kind + "Config")(**T5, feed_forward_proj=act)
+    try:
+        m = getattr(tf, kind + "EncoderModel")._from_config(config, attn_implementation=attention)
+    except ValueError:
+        pytest.skip("this transformers has only one kind of attention for it")
+    d = inspect_model(m, "x")
+    assert d["check"]["ok"], d["check"]["wrong"]
+    assert d["n"] == 3 and outline(d) == ["n1", "attn", "add1", "n3", "mlp", "add2"]
+    assert sum(d["share"]) == d["size"]["n"] == sum(p.numel() for p in m.parameters())
+    assert [r["k"] for r in d["pre"]] == ["embed"] and "worked out again from the Q, K and V" in " ".join(d["check"]["said"])
+    tables = [sum("Distance table" in json.dumps(r) for r in g["rows"]) for g in d["groups"]]
+    assert tables == ([1] if kind == "UMT5" else [1, 0])        # only the first block of T5 has one, and the others use it too
+    assert "softmax(QKᵀ + distance table) × V" in json.dumps(d["groups"][-1], ensure_ascii=False)
+    assert fact(d, "How it is built", "Position")[0] == "distance table" and fact(d, "How it is built", "Norm")[0] == "RMSNorm"
+    assert fact(d, "How it is built", "MLP")[0] == ("ReLU" if act == "relu" else "GeGLU, gated")
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_t5_is_opened_by_name(tmp_path, marked):
+    (tf.T5ForConditionalGeneration if marked else tf.T5EncoderModel)(tf.T5Config(**T5)).save_pretrained(tmp_path / "m")
+    if marked:          # sentence-transformers uses only the part that reads
+        (tmp_path / "m" / "modules.json").write_text("[]")
+    d = inspect_model(str(tmp_path / "m"))
+    assert d["cls"] == "T5EncoderModel" and d["n"] == 3 and d["check"]["ok"] and "Logits" not in json.dumps(d)
+
+
+def test_t5_that_also_writes_is_refused_with_the_reason(tmp_path):
+    from layersmith.view import loading
+    tf.T5ForConditionalGeneration(tf.T5Config(**T5)).save_pretrained(tmp_path / "m")
+    for load in (inspect_model, loading._need):         # also before the weights are downloaded
+        with pytest.raises(ValueError, match="a part that writes.*AutoModelForTextEncoding"):
+            load(str(tmp_path / "m"))
+
+
+def test_the_divisor_is_shown_when_q_was_divided_earlier():
+    m = tf.OPTForCausalLM(tf.OPTConfig(vocab_size=500, hidden_size=64, ffn_dim=128, num_hidden_layers=2, num_attention_heads=4, word_embed_proj_dim=64))
+    assert "softmax(QKᵀ ÷ √16, masked)" in json.dumps(inspect_model(m, "x"), ensure_ascii=False)
+
+
+def test_a_learned_distance_table_is_not_alibi():
+    d = inspect_model(tf.MPNetModel(tf.MPNetConfig(**BASE)), "x")
+    assert "QKᵀ ÷ √16 + distance table" in json.dumps(d, ensure_ascii=False) and "worked out again from the Q, K and V" in " ".join(d["check"]["said"])
+    assert fact(d, "How it is built", "Position")[0] == "distance table"
+    assert [r["d"]["title"] for r in d["pre"] + d["post"] if r["k"] == "distance"] == ["Distance table"]
 
 
 def test_the_mark_of_sentence_transformers_counts(tmp_path):

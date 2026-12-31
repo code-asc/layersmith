@@ -28,6 +28,12 @@ def _encoders():
     return set(auto.MODEL_FOR_MASKED_LM_MAPPING_NAMES)
 
 
+def _readers():
+    """The kinds of model with a part that reads and a part that writes, such as T5, if the part that reads can be loaded alone."""
+    from transformers.models.auto import modeling_auto as auto
+    return {k for k, c in auto.MODEL_FOR_TEXT_ENCODING_MAPPING_NAMES.items() if c.endswith("EncoderModel")} - set().union(*_kinds())
+
+
 def _embeds(name, config):
     """Is this a model that turns text into numbers? Then it has no layer that picks the next token, and should not get an empty one."""
     from transformers.models.auto import modeling_auto as auto
@@ -37,6 +43,8 @@ def _embeds(name, config):
         return True
     plain = auto.MODEL_MAPPING_NAMES.get(kind)
     classes = config.architectures or []
+    if kind in _readers() and any(c.endswith("EncoderModel") for c in classes):
+        return True
     # an encoder that was trained further, to rank or to sort texts, has no layer for the next token either
     if kind in encoders and classes and not any(re.search(r"CausalLM|LMHead|MaskedLM|PreTraining|ConditionalGeneration", c) for c in classes):
         return True
@@ -47,8 +55,8 @@ def _embeds(name, config):
     return cached_file(name, "modules.json", _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False) is not None
 
 
-class OwnCode(ValueError):
-    """The model comes with Python code of its own, and transformers cannot build it without."""
+class CannotDraw(ValueError):
+    """Known before the weights are downloaded: the model needs Python code of its own, or it is not one that layersmith draws."""
 
 
 @contextmanager
@@ -59,17 +67,22 @@ def _no_own_code(name):
     except ValueError as e:
         if "custom code" not in str(e):
             raise
-        raise OwnCode(f"{name} needs code of its own, which layersmith does not run. Load it yourself and pass the model.") from e
+        raise CannotDraw(f"{name} needs code of its own, which layersmith does not run. Load it yourself and pass the model.") from e
 
 
 def _class_for(name):
-    from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForImageTextToText
+    from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForImageTextToText, AutoModelForTextEncoding
     text, picture = _kinds()
     try:
         config = AutoConfig.from_pretrained(name, trust_remote_code=False)
         kind = config.model_type
         if kind not in picture - text and _embeds(name, config):
-            return AutoModel
+            return AutoModelForTextEncoding if kind in _readers() else AutoModel
+        if kind in _readers():
+            raise CannotDraw(f"{name} has a part that reads and a part that writes, and layersmith does not draw the two together. "
+                             "To see the part that reads, load it with AutoModelForTextEncoding and pass the model.")
+    except CannotDraw:
+        raise
     except Exception:           # loading it gives the clear error
         return AutoModelForCausalLM
     return AutoModelForImageTextToText if kind in picture - text else AutoModelForCausalLM
@@ -148,7 +161,7 @@ def _need(name):
         _look_again(build)
     except ImportError as e:
         raise ImportError(f"{e} Nothing was downloaded yet.") from e
-    except OwnCode:
+    except CannotDraw:
         raise
     except Exception:           # loading it for real gives the clear error
         pass
